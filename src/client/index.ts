@@ -1622,13 +1622,9 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				var dispose = ctx.on('connection/reset', refresh)
 				return function () { dispose() }
 			}, 'ego-browser: settings invalidation')
-			// 配置入口在两个 slot 上各挂一次，由宿主的声明决定哪个真正生效：
-			//   - DSH >= 0.1.7：插件页的行配置页 `plugins.row.config`，键为
-			//     `<包名>#<行 id>`；行 id 取本包 cordis.patch.yml 声明的
-			//     `ego-browser`，即「插件 › dsh-ego-browser › ego-browser 行」。
-			//   - DSH <= 0.1.6：设置 › 插件的 `settings.plugin.item`（折叠卡片）。
-			// `slots.inject` 对未声明的 slot 只是静默等待（声明后才跑回调），
-			// 因此两处注册互不干扰，也无需探测宿主版本。
+			// Alpha.2 的插件管理器通过 `plugins.row.config` 渲染行配置页；键为
+			// `<包名>#<行 id>`，行 id 取本包 cordis.patch.yml 声明的
+			// `ego-browser`，即「插件 › dsh-ego-browser › ego-browser 行」。
 			var configFace = { controller: controller, useSnapshot: useSnapshot }
 			// 行配置的键是 `<bundle>#<rowId>`（宿主 config-ledger.rowConfigKey），
 			// 而 bundle 名取的是 profile 的依赖键，随安装方式变化：
@@ -1647,16 +1643,6 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 					}, EgoBrowserConfigView)
 				}
 			})
-			ctx.slots.inject('settings.plugin.item', function* () {
-				yield ctx.slots.register({
-					name: 'settings.plugin.item',
-					key: SETTINGS_NS,
-					order: 60,
-					locale: SETTINGS_NS,
-					inject: function () { return configFace },
-				}, EgoBrowserCard)
-			})
-
 		// ── Watch panel: native right sidebar (optional dsh-better-sidebar fallback) ──
 		// DSH Desktop ships its own right Sidebar, so the old floating FAB/overlay
 		// fallback was removed. betterSidebar remains as an optional *sidebar*

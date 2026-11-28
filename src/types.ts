@@ -76,6 +76,7 @@ export interface RouteHandler {
 export interface RegisterRouteOptions {
   kind: string
   path: string
+  auth: 'required' | 'anonymous'
   handler: (req: unknown, res: unknown) => void | Promise<void>
 }
 

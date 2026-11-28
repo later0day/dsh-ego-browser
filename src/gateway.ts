@@ -55,10 +55,6 @@ const LOCAL_ONLY_SETTING_KEYS = new Set<string>([
   'egoCliArgs',
 ])
 
-/** Same trust fence used by the cast-server `/api/ego/*` routes. */
-const hasDshAuthCookie = (req: IncomingMessage): boolean =>
-  /(?:^|;\s*)dsh-auth-[^=]+=/.test(String(req.headers.cookie ?? ''))
-
 interface EnvelopeOk<T> { ok: true; value: T }
 interface EnvelopeError { ok: false; error: { code: string; message: string } }
 type Envelope<T> = EnvelopeOk<T> | EnvelopeError
@@ -103,16 +99,10 @@ export function registerEgoBrowserGateway(
     return webServer.register({
       kind: 'prefix',
       path: API_PREFIX,
+      auth: 'required',
       handler: async (reqRaw: unknown, resRaw: unknown) => {
         const req = reqRaw as IncomingMessage
         const res = resRaw as ServerResponse
-        // The gateway is registered directly on the host web server and is
-        // therefore outside the host's `/api` auth fence. Require the same
-        // DSH-issued auth cookie before reading or changing any setting.
-        if (!hasDshAuthCookie(req)) {
-          writeJson(res, 401, envelopeError('unauthorized', 'DSH authentication is required'))
-          return
-        }
         if (req.method !== 'POST') {
           writeJson(res, 405, envelopeError('method-not-allowed', 'POST only'))
           return

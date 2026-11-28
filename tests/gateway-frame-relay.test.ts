@@ -46,7 +46,8 @@ function mountGateway(initial: Record<string, unknown>) {
   const cfg: Record<string, unknown> = { ...initial };
   const captured: Record<string, unknown>[] = [];
   let handler: ((req: unknown, res: unknown) => unknown) | undefined;
-  const server = { register(o: { path: string; handler: (req: unknown, res: unknown) => unknown }) { handler = o.handler; return () => {}; } };
+  let auth: string | undefined;
+  const server = { register(o: { path: string; auth: string; handler: (req: unknown, res: unknown) => unknown }) { auth = o.auth; handler = o.handler; return () => {}; } };
   const settings = {
     register() { throw new Error("unused"); },
     async update(_ns: string, patch: Record<string, unknown>) {
@@ -63,6 +64,7 @@ function mountGateway(initial: Record<string, unknown>) {
   registerEgoBrowserGateway(ctx as never, bridge as never, null);
   return {
     cfg, captured,
+    auth: () => auth,
     async set(patch: Record<string, unknown>, options: { auth?: boolean } = {}) {
       const res = makeRes();
       await handler!(makeReq({ patch }, options), res);
@@ -77,14 +79,9 @@ function mountGateway(initial: Record<string, unknown>) {
 }
 
 describe("ego-browser settings gateway — auth and local-only keys", () => {
-  it("rejects unauthenticated get and set requests", async () => {
+  it("delegates authentication to the host provider", () => {
     const g = mountGateway({});
-    const get = await g.invoke("get", {}, { auth: false });
-    expect(get.statusCode).toBe(401);
-    expect((get.body() as { error?: { code?: string } }).error?.code).toBe("unauthorized");
-    const set = await g.set({ idleTimeoutMin: 30 }, { auth: false });
-    expect(set.statusCode).toBe(401);
-    expect(g.captured).toEqual([]);
+    expect(g.auth()).toBe("required");
   });
 
   it("rejects executable/launch keys from the HTTP settings surface", async () => {

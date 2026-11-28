@@ -147,6 +147,7 @@ interface Harness {
   spawns: string[][];
   fire: () => void;
   invoke: (path: string, req?: unknown) => Promise<ReturnType<typeof makeRes>>;
+  routeAuth: (path: string) => string | undefined;
   /** The Remote control plane the host publishes (src/remote.ts). */
   surface: EgoRemoteSurface;
 }
@@ -164,12 +165,12 @@ function mount(
     getExecutorStatus?: () => Record<string, unknown>;
   } = {},
 ): Harness {
-  const routes = new Map<string, RouteHandler>();
+  const routes = new Map<string, { auth: string; handler: RouteHandler }>();
   const spawns: string[][] = [];
   const listeners = new Set<() => void>();
   const server = {
-    register(o: { path: string; handler: RouteHandler }) {
-      routes.set(o.path, o.handler);
+    register(o: { path: string; auth: string; handler: RouteHandler }) {
+      routes.set(o.path, { auth: o.auth, handler: o.handler });
       return () => routes.delete(o.path);
     },
   };
@@ -204,11 +205,12 @@ function mount(
     spawns,
     surface,
     fire: () => { for (const cb of [...listeners]) cb(); },
+    routeAuth: (path: string) => routes.get(path)?.auth,
     async invoke(path: string, req: unknown = makeReq(path)) {
-      const handler = routes.get(path);
-      if (!handler) throw new Error("no route registered for " + path);
+      const route = routes.get(path);
+      if (!route) throw new Error("no route registered for " + path);
       const res = makeRes();
-      await handler(req, res);
+      await route.handler(req, res);
       return res;
     },
   };
@@ -272,10 +274,9 @@ describe("frame relay disabled", () => {
     expect(typeof body.toolCallCount).toBe("number");
   });
 
-  it("still enforces the trust fence (no cookie → 401, not a refusal)", async () => {
+  it("delegates authentication to the host provider", () => {
     const h = mount(resolveConfig({ disableFrameRelay: true }));
-    const res = await h.invoke("/api/ego/spaces", { method: "GET", url: "/api/ego/spaces", headers: {}, async *[Symbol.asyncIterator]() {} });
-    expect(res.statusCode).toBe(401);
+    expect(h.routeAuth("/api/ego/spaces")).toBe("required");
   });
 
   it("leaves the non-relay routes working (raise / login-import are not frame paths)", async () => {
