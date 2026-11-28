@@ -16,6 +16,7 @@
 //                        → { ok: true, value: { config: ResolvedConfig } }
 // Errors carry { ok: false, error: { code, message } }.
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { registerAuthenticatedRoute } from './route-auth.ts'
 import { resolveConfig } from './config.ts'
 import { SETTINGS_NAMESPACE } from './settings.ts'
 import { rewriteGithubUrl } from './ffmpeg-manifest.ts'
@@ -96,10 +97,9 @@ export function registerEgoBrowserGateway(
   ctx.effect?.(() => {
     const webServer = (ctx as EgoContext).get?.('webServer') as WebServerLike | undefined
     if (!webServer || typeof webServer.register !== 'function') return
-    return webServer.register({
+    return registerAuthenticatedRoute(webServer, {
       kind: 'prefix',
       path: API_PREFIX,
-      auth: 'required',
       handler: async (reqRaw: unknown, resRaw: unknown) => {
         const req = reqRaw as IncomingMessage
         const res = resRaw as ServerResponse
@@ -165,6 +165,8 @@ export function registerEgoBrowserGateway(
           writeJson(res, status, envelopeError(e?.code || 'internal', message))
         }
       },
+    }, (res) => {
+      writeJson(res, 401, envelopeError('unauthorized', 'DSH authentication is required'))
     })
   }, 'ego-browser: /ego/api routes')
 }

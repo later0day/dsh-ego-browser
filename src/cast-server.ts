@@ -13,6 +13,7 @@
  * "no live browser right now" instead of erroring.
  */
 import { request, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { registerAuthenticatedRoute } from './route-auth.ts'
 import type { EgoContext, RegisterRouteOptions, ResolvedConfig, WebServerLike } from './types.ts'
 import type { SettingsBridge } from './settings.ts'
 import type { FfmpegInstallationManager } from './ffmpeg-installation.ts'
@@ -402,16 +403,18 @@ export function initCastServer(
     return
   }
 
-  // Scope the policy to this plugin's registrations without patching the shared
-  // WebServer service. Alpha.2 authenticates every route centrally through its
-  // registered provider, so both host-token and Web Auth sessions are admitted.
-  const rawRegister = rawServer.register.bind(rawServer) as (opts: RegisterRouteOptions) => () => void
-  const server = Object.assign(Object.create(Object.getPrototypeOf(rawServer)), rawServer, {
-    register: (opts: Omit<RegisterRouteOptions, 'auth'>) => rawRegister({
-      ...opts,
-      auth: 'required',
-    }),
-  })
+  // ── trust fence for /api/ego/* ────────────────────────────────────────────
+  // Exact-path routes match BEFORE the host's `/api` prefix trust-fence route,
+  // so every handler below would otherwise answer unauthenticated requests.
+  // Two host generations are supported by registerAuthenticatedRoute():
+  //  - newer hosts authorize the route themselves (`auth: 'required'`) and call
+  //    the handler with an admitted peer — Desktop carries no web cookie there;
+  //  - legacy hosts have no route auth, so we require the `dsh-auth-*` cookie
+  //    (HttpOnly + SameSite=Strict) ourselves.
+  const server = {
+    register: (opts: RegisterRouteOptions): (() => void) =>
+      registerAuthenticatedRoute(rawServer, opts, (res) => sendJson(res, 401, { ok: false, error: 'unauthorized' })),
+  }
 
   // ── frame-relay switch (settings: disableFrameRelay) ──────────────────────
   // When the relay is off the plugin must not spawn the ego-cast worker, must
