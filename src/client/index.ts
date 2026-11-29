@@ -421,7 +421,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			menuWindow: 'Window',
 			menuBrowser: 'Browser',
 			menuSizeSync: 'Sync panel size to window',
-			fitLabel: 'Fill panel',
+			fitLabel: 'Fill vertically',
 			fitRestore: 'Restore',
 			dockExpand: 'Fullscreen panel',
 			dockRestore: 'Exit fullscreen',
@@ -432,12 +432,12 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			captchaPopout: 'Can’t finish it here? Pop out the window',
 			captchaElsewhere: 'A tab is waiting for you to pass a human check',
 			captchaGo: 'Go there',
-			fitHint: 'Lay the page out at the panel’s width; the agent sees that layout too',
+			fitHint: 'Fill the panel top to bottom; the page gets narrower',
 			fitActiveHint: 'Give the page its own size back',
-			fitTooSmall: 'The panel is too small to fill',
+			fitTooSmall: 'The panel is too small to fill vertically',
 			followAgent: 'The agent moved on · Follow',
-			expandCard: 'Fill panel',
-			fitNeedsCdp: 'Fill panel needs CDP capture',
+			expandCard: 'Fill vertically',
+			fitNeedsCdp: 'Fill vertically needs CDP capture',
 			cardOpen: 'Open {name}',
 			cardAddress: 'Address of {name}',
 			othersTitle: 'Other conversations',
@@ -552,7 +552,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			menuWindow: '窗口',
 			menuBrowser: '浏览器',
 			menuSizeSync: '面板大小同步到窗口',
-			fitLabel: '铺满侧栏',
+			fitLabel: '纵向填充',
 			fitRestore: '还原大小',
 			dockExpand: '面板全屏',
 			dockRestore: '退出全屏',
@@ -563,12 +563,12 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			captchaPopout: '这里验证不了？弹出窗口处理',
 			captchaElsewhere: '有标签页在等你完成人机验证',
 			captchaGo: '去验证',
-			fitHint: '页面按侧栏宽度排版，agent 看到的也一样',
+			fitHint: '纵向填满侧栏，页面会变窄',
 			fitActiveHint: '恢复页面原来的大小',
-			fitTooSmall: '侧栏太小，无法铺满',
+			fitTooSmall: '侧栏太小，无法纵向填充',
 			followAgent: 'Agent 去了别的页面 · 跟随',
-			expandCard: '铺满侧栏',
-			fitNeedsCdp: '铺满侧栏需要 CDP 采集',
+			expandCard: '纵向填充',
+			fitNeedsCdp: '纵向填充需要 CDP 采集',
 			cardOpen: '打开 {name}',
 			cardAddress: '{name} 的网址',
 			othersTitle: '其他会话',
@@ -1706,7 +1706,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		const ICON_CHEVRON_RIGHT = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>`;
 		const ICON_CHEVRON_DOWN = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg>`;
 		// Fit to panel: a sidebar. Not an arrow, so it never looks like the fullscreen button's.
-		const ICON_FIT = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M14.5 4v16"/></svg>`;
+		const ICON_FIT = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h14"/><path d="M5 20.5h14"/><path d="M12 7.5v9"/><path d="M9 10l3-3 3 3"/><path d="M9 14l3 3 3-3"/></svg>`;
 		const ICON_POWER = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v8"/><path d="M7 6.7a7.6 7.6 0 1 0 10 0"/></svg>`;
 		// A glyph from the ICON_* set as the toolbar, the menu and the cards show it.
 		function svgIcon(svg) {

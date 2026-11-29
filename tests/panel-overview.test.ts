@@ -66,6 +66,25 @@ describe("panel copy", () => {
     }
   });
 
+  it("gives the fit control one plain name everywhere, and describes what the user sees", () => {
+    const values = (from: string, to: string): Record<string, string> => {
+      const literal = between(from, to).replace(/^var \w+ = /, "").trim().replace(/[;\s]+$/, "");
+      return new Function(`"use strict"; return (${literal})`)() as Record<string, string>;
+    };
+    const zhText = values("var watchZh = {", "var watchDict");
+    const enText = values("var watchEn = {", "var watchZh = {");
+    for (const key of ["fitLabel", "expandCard", "fitNeedsCdp", "fitTooSmall"]) {
+      expect(zhText[key], `zh ${key}`).toContain("纵向填充");
+      expect(enText[key]!.toLowerCase(), `en ${key}`).toContain("fill vertically");
+    }
+    // the old wording (and its unclear "lay the page out at the panel's width") is gone
+    for (const text of [...Object.values(zhText), ...Object.values(enText)]) {
+      expect(text).not.toMatch(/铺满|按侧栏宽度排版|Fill panel|Lay the page out/);
+    }
+    expect(zhText.fitHint).toContain("纵向填满");
+    expect(enText.fitHint).toContain("top to bottom");
+  });
+
   it("sees keys that are only ever chosen by a condition", () => {
     const used = lookedUp();
     for (const key of ["dockExpand", "dockRestore", "fitRestore", "fitLabel", "captchaHint", "captchaElsewhere"]) {
@@ -376,14 +395,20 @@ describe("page frames", () => {
   describe("one stretch icon, not two", () => {
     const iconBody = (name: string) => new RegExp(`const ${name} = \`([^\`]+)\``).exec(client)?.[1] ?? "";
 
-    it("draws fit-to-panel as a sidebar, not as arrows like the host's fullscreen button", () => {
+    it("draws fill-vertically as two edge bars with an up/down arrow between, not a sidebar glyph and not the host's diagonal arrows", () => {
       const fit = iconBody("ICON_FIT");
       const dock = iconBody("ICON_DOCK_EXPAND");
       expect(fit).not.toBe("");
       expect(fit).not.toBe(dock);
-      // arrows are paths that end in a head; the fit icon is a rounded rectangle with a divider
-      expect(fit).toContain("<rect");
-      expect(fit).not.toMatch(/l5-5|v18M|M14 4h6v6/);
+      // a rectangle with a divider reads as the editors' "toggle sidebar" button, which is what it used to be
+      expect(fit).not.toContain("<rect");
+      // two horizontal bars (top and bottom edge), a vertical stem, and an arrow head at each end of it
+      expect(fit.match(/<path d="M5 (?:3\.5|20\.5)h14"\/>/g)).toHaveLength(2);
+      expect(fit).toContain('<path d="M12 7.5v9"/>');
+      expect(fit).toContain('<path d="M9 10l3-3 3 3"/>');
+      expect(fit).toContain('<path d="M9 14l3 3 3-3"/>');
+      // the host's fullscreen button keeps its diagonal arrows
+      expect(dock).toMatch(/M20 4l-7 7/);
     });
 
     it("uses the fit icon for the fit controls, and the arrows for the host's fullscreen alone", () => {
