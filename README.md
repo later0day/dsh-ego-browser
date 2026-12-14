@@ -14,7 +14,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="license GPL-3.0-only"></a>
 </p>
 
-> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.17.1**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
+> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.17.2**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omdsh-dev/dsh-ego-browser/master/docs/assets/panel-live-view.png"
@@ -30,7 +30,7 @@
 
 | 依赖 | 最低版本 | 推荐版本 | 说明 |
 |---|---|---|---|
-| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持原生右侧边栏；v0.17.0 起在 `0.2.2-rc.5` / `0.2.3-alpha.x` / `0.3.0-alpha.1` 上验证通过；当前开发版在 `0.3.0-rc.2` 桌面上验证） | 顶层 `engines.dsh` 声明地板（v0.17.0 起；宿主一旦读到该字段就忽略 peer）。范围故意不设上界：本插件用到的宿主能力全部探测后降级，硬上界只会在宿主升版时把用户挡成 `incompatible`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
+| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持原生右侧边栏；v0.17.0 起在 `0.2.2-rc.5` / `0.2.3-alpha.x` / `0.3.0-alpha.1` 上验证通过；v0.17.2 在 `0.3.0-rc.2` 桌面上验证） | 顶层 `engines.dsh` 声明地板（v0.17.0 起；宿主一旦读到该字段就忽略 peer）。范围故意不设上界：本插件用到的宿主能力全部探测后降级，硬上界只会在宿主升版时把用户挡成 `incompatible`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
 | **dsh-better-sidebar** | `0.12.2`（可选） | `≥ 0.17.1` | 官方右侧边栏不可用时的可选侧栏回退（v0.9.3 起不再回退浮动球）；`< 0.12.2` 可运行但外部链接拦截（`urlTarget`）静默降级 |
 | **dsh-TUI**（可选） | — | 提供 `tuiSettingsSections` / `tuiStatus` / `tuiToast` / `tuiPanels` 的版本 | 按服务能力启用设置页、底栏状态、通知、纯文字侧栏面板；缺席时静默跳过，无额外 I/O |
 | **Node.js** | `22` | — | harness 环境自带 |
@@ -76,7 +76,7 @@ cookie 值不出现在任何日志与输出中；导入是单次快照。配合�
 
 ```sh
 # 安装（任选一种；桌面端也可以走 插件 → 添加插件）
-dsh plugin --profile desktop add dsh-ego-browser@0.17.1
+dsh plugin --profile desktop add dsh-ego-browser@0.17.2
 ```
 
 1. 在 DSH 会话里说一句让 agent 用浏览器的话，例如：
@@ -139,51 +139,11 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.1
 
 ---
 
-## ✨ 近期亮点
+## ✨ 近期亮点（最近三个版本）
 
-- **当前开发版**：**设置页分类抽屉 + 自动打开本机 DSH Web** —— 「设置 → Agent 浏览器」从一长列平铺改为 6 张分类卡片，点开右侧抽屉管理（Esc / 遮罩 / × 关闭）；补齐此前没露面的 8 个选项（每会话独立空间、操作规则注入、轨迹、固定视口等）与 `toolProfile: auto`；新增 `ego_dsh_open`：用 DSH 官方 `webserver/entry-url` 的 loopback 登录入口自动换票，打开并操作本机 DSH Web（token 不进返回值、提示或轨迹）。
+- **v0.17.2**：**设置页分类抽屉 + 自动打开本机 DSH Web** —— 「设置 → Agent 浏览器」从一长列平铺改为 6 张分类卡片，点开右侧抽屉管理（Esc / 遮罩 / × 关闭）；补齐此前没露面的 8 个选项（每会话独立空间、操作规则注入、轨迹、固定视口等）与 `toolProfile: auto`；新增 `ego_dsh_open`：用 DSH 官方 `webserver/entry-url` 的 loopback 登录入口自动换票，打开并操作本机 DSH Web（token 不进返回值、提示或轨迹）。
 - **v0.17.1**：**外部运行时（官方 ego lite 桥）兼容修复** —— `ego_tabs list` 不再因读不到 `browser.json` 而谎报未运行，外部运行时下按空间 pin tab；ego lite 缺失的报错改判 `BROWSER_DOWN` 并指向正确排查方向。
 - **v0.17.0**：**图标回归 + 只读 list 不再拉浏览器 + 设置页入口** —— 0.16.0 内联的 `data:` 图标被宿主判成非法元信息（插件卡片一行红字、图标不显示），已回退成包内相对路径并加契约测试；`ego_tabs({action:"list"})` 不再把没在运行的浏览器拉起来、也不再留下 `about:blank` 空窗口；配置多了一个「设置 › Agent 浏览器」入口；顶层 `engines.dsh` 显式声明，交付卡片改走 `agents.turnBoundaryOf` 以适配 DSH 0.3。
-- **v0.16.0**：**观察窗多页卡片 + 按需工具注入 + 无头模式** —— 每页一张带完整工具栏的卡片，另有「全部页面」缩略图总览、其他会话只读、按页人机验证；新增 `toolProfile: auto`（常驻 8 个核心工具，首次使用后自动补齐其余，空闲时工具定义省约 71%）、`headless` 设置、面板「释放浏览器」与按会话新建页面；同时修掉四个面板/worker 缺陷。
-- **v0.15.4**：**macOS 孤儿浏览器 + 面板空白 + 会话空间**——darwin 改用进程枚举精确清理抢占 profile 的 Chrome（不再删锁不杀进程）；`browser.json` 缺失时 worker 回退 `DevToolsActivePort` 恢复画面；`ego_space_open` 不再把模型赶进所有会话共享的 `default`。
-- **v0.15.3**：**DSH Desktop 0.2.3+ 侧栏鉴权修复**——适配新版 web server 的路由级鉴权：宿主已放行的请求（带 admitted peer）不再被旧 cookie 检查拒绝，旧宿主仍保留 cookie 兜底。
-- **v0.15.2**：**GPL-3.0-only 许可证变更**——项目本体改用 GPL-3.0-only；内置 ego-lite runtime 保留 MIT，FFmpeg 仍按需下载并单独遵循 GPL-3.0-or-later。
-- **v0.15.1**：**安全修复**——`/ego/api/*` 现在要求 DSH auth cookie；`chromePath`/`ffmpegPath`/`chromeArgs`/`egoCliArgs` 仅允许本地 profile 配置，不再允许 HTTP 写入。
-- **v0.15.0**：**工具精简模式**——新增 `toolProfile: full | lite`；lite 只注册核心浏览/观察/输入/等待/验证工具，默认 full 保持兼容，设置页可切换（需重新挂载插件）。同时补 capture 失败态：窗口最小化/关闭时显示恢复/重连入口，不再空白。
-- **v0.14.2**：**spaces 快返回 + ego_scroll 正确性**——无浏览器时 `/api/ego/spaces` 不再拉起 worker，worker 退出时 `ensureWorker()` 立即中止；`ego_scroll` 返回滚动前后偏移与 `moved/settled`，不再报旧 `scrollY`。
-- **v0.14.1**：**观察窗可用性兜底**——Remote watch 不返回时 2 秒超时并回退到 host watch 路由；修复地址栏导航后侧栏停在 `idle / 未接管` 的问题。
-- **v0.14.0**：**侧栏基础浏览器**——标签栏最右侧 `+` 直接新建独立 Chrome 窗口；新增常驻地址栏、前进/后退/刷新；地址栏可直接访问，用户操作会激活真实 Chrome，模型 `ego_*` 仍保持不抢前台。
-- **v0.13.1**：**观察窗稳定性修复**——新窗口/后台 target 启用 focus emulation，避免 0 帧冻结；面板点击 tab 显式激活真实 Chrome（模型动作仍不抢前台）；capture session 失效自动重建；agent profile 默认关闭 Chrome 密码管理器，避免原生保存密码气泡卡住 screencast。
-- **v0.13.0**：**回放与观察窗幽灵光标**——新增 `ego_replay`：读取轨迹 JSONL，按顺序通过同一套 ego 构建器重新执行（脱敏文本跳过）；观察窗 SSE 新增 `cursor` 事件，点击/悬停时在实时画面上显示渐隐光标。
-- **v0.12.0**：**轨迹记录 + 原生能力兜底**——新增 `trajectory` / `recordText` 设置，按会话写 JSONL 到 `~/.dsh/plugin-data/ego-browser/trajectories`；默认脱敏 `ego_fill` / `ego_key` 文本。新增 `scripts/replay.mjs` 离线校验/回放计划；检测到 `cua_driver_native__*` 时 `ego_help` 增加 `native` 主题，系统弹窗改用桌面工具。
-- **v0.11.0**：**观察成本分级**——`ego_snapshot` 新增 `subtreeRef` 子树裁剪、`maxChars` 默认 24000 截断、`continuation` 绑定 snapshotId 续读；大页面不再一次把整棵语义树塞进上下文。
-- **v0.10.0**：**CUA 启发 P0 能力**——新增 `ego_verify` 动作后置断言（satisfied / unsatisfied / unknown，unknown 永不等于成功）；`ego_snapshot` 返回 `snapshotId`，ref 动作可传 `snapshotId`，旧代次直接返回 `STALE_REF`（actionSent:false）。
-- **v0.9.15**：**#99–#104 集中修复**——Windows 有头模式不再隐式抬窗（#99）；反向代理子路径下的观察窗 API/SSE 跟随 `<base href>`（#100）；手机/窄面板实时画面等比填满（#101）；`ego_screenshot` 默认不再生成空白交付卡（#102）；新建 space 不再显示 `about:blank`（#103）；原生弹窗默认 dismiss、`target=_blank` 新标签可列出/切换（#104）。`ego_screenshot` 的 `deliver` 现为显式 opt-in。
-- **v0.9.12**：**macOS Cookie 落盘修复开关**（#93 收尾）——社区实测确认 macOS 26/27 + Chrome 156 的 cookie 不落盘是登录 Keychain 层问题，`--use-mock-keychain` 可恢复；现把诊断开关升级为设置页正式选项 **「macOS Cookie 落盘修复」**（`useMockKeychain`，默认关闭，仅 macOS 生效，需浏览器冷启动）。同时写清**落盘是延迟的（约 60 秒后才出现在 `Default/Cookies`）**——此前"flush 后立刻查仍 0 行"的记录正是查得太早。安全权衡与排查步骤见下方「[macOS Cookie 落盘](#macos-cookie-落盘排查)」。
-- **v0.9.11**：**cast worker 无限重启修复**（#97）——自定义 `EGO_LINUX_STATE_DIR` 时 worker 与插件对 `ego-cast.json` 路径解析不一致，导致每 8 秒重复 spawn；现在统一为 `<ENV>/ego-cast.json`，并加 in-flight 保护与指数退避。**macOS Cookie 落盘诊断**（#93 后续）——新增 `EGO_LINUX_USE_MOCK_KEYCHAIN=1` / `chromeArgs: "--use-mock-keychain"` 对照开关，默认关闭，仅诊断用。
-- **v0.9.10**：**标签页选择修复**（#92）——不再把 `chrome://newtab` 当真实页；`ego_script`/`ego_cli` 支持 `space` 并同步 targetId pin。**Windows 焦点修复**（#96）——已 active 的标签不再重复 `switchTab`，最小化窗口不会被每次调用弹出。**截图更干净**（#96）——`ego_screenshot({ hideCursor })` 默认隐藏 agent 光标，浏览器窗口仍可见。**面板增强**（#94）——新增刷新、手动网址和尺寸预设右侧的「最大化」按钮。
-- **v0.9.9**：**修复扩展登录态导入恒 0 条**（#90）——DSH 以 JSON 字符串传 `type:"json"` 参数，旧 `Array.isArray` 静默失效；现在 `domains`/`ego_select.value`/`ego_drag.points`/CDP/HTTP 参数统一归一化，空 domains 按文档读取全部 cookie，0 条结果会明确 warning。**修复僵尸 X display**（#91）——读 `.X<n>-lock` 判 pid 存活，死 Xvfb 不再触发 20s 冷启动超时，display 号也不再漂移。
-- **v0.9.8**：**修复 0.9.7 的 `ego_tabs` 全量回归**（#88）——`guard()` 重复插入 `const task` 声明导致 `list/switch/open/close` 在编译期报 `SyntaxError`；现在 space 只声明一次，并把脚本生成抽成可单测的 `tabsScript()`，新增 13 项编译级测试。其它工具不受影响。
-- **v0.9.7**：**运行时选型说明**——内置 `runtime/ego-linux`（默认）与官方 ego lite 的定位、能力差异和桥接方式写清（#87）；**`egoBin` 设置页字段**（Node 脚本，不是 `.exe`）+ 启动前校验，填 exe 直接给出可执行错误；**`ego_doctor`** 显示 egoBin 类型/警告；**`ego_tabs` 能力降级**（运行时缺 `createTab`/`closeTab`/`listTabs` 时返回明确错误，不再抛脚本异常）；Windows 内置运行时排查与 `cpu-features` 噪音说明。
-- **v0.9.6**：**`ego_wait_for_response` 回放已完成的响应**（`includeBuffered` 默认 true，load 后再等文档响应不再空等超时；缓存命中会解释并建议 cache-busting）；**会话级 task space**（`sessionScopedSpaces` 默认开，每个 DSH session 独立 context/window/tab/cursor，不再互相抢标签；可关闭保持旧行为）；**截图/下载卡片**（`ego_screenshot`/`ego_download` 在 Web GUI 显示可点击卡片，`deliver:false` 可关）；新增 **`ego_wait_for_human`**（CAPTCHA/登录/2FA 阻塞等待，超时返回提示而非报错）；合并 PR #84/#85/#86。
-- **v0.9.5**：**侧栏滚轮/触控板滚动恢复**（#81：wheel 改绑常驻 stage）；**双缓冲细节硬化**（#82：冷 seed、失败帧不换层、切目标 generation guard）；**合并 PR #83**（社区 @mecamangeg）——多标签跨调用固定 agent 当前 tab（per-space cursor + `@@EGO_TARGET@@`）、`ego_script`/`ego_cli` 支持 `tab`、`viewportWidth/Height/deviceScaleFactor` 覆盖、`ego_select` 按 value → label → index 回退，新增 25 个测试。
-- **v0.9.4**：**Chrome 风格面板**（`#f1f3f4` 工具区、Chrome 式标签、蓝色主按钮、移除登录提示条）；**一键复用 Chrome 登录态**——标题栏「连接 Chrome 登录态」配对一次后，之后点「复用 Chrome 登录态」即可由扩展后台自动导出当前网站 cookie（无需每次开 Chrome UI/点 Export）；**`ego_tabs`**（list / switch / open / close）；**#69 双安全路径**：安全复制（源 profile 永不打开/写入）+ Chrome 扩展桥接（Windows/macOS/Linux 的 Chrome/Edge/Brave 均可），已用真实 Bilibili 21 条 cookie 验证。
-- **v0.9.3**：**侧栏画面不再黑闪**（#81/#82，双缓冲：新帧解码完成才交换，旧帧始终保留）+ **Retina 不再发虚**（采集宽度跟随面板、`ResizeObserver` 防抖重启 watch）；**TUI 侧栏改为纯文字**（不再请求/渲染截图，标签元数据与 `disableFrameRelay` 解耦，选中按 `targetId` 防错位）；**移除悬浮球回退**（官方侧边栏优先，仅保留可选 `dsh-better-sidebar`）；**统一 Agent 浏览器图标**（浏览器窗口 + 光标，侧栏与面板头部一致）；**常驻执行器诊断**（`/api/ego/executor`、面板状态、连续 3 次失败自动停用、`ego_status.resident`）；**登录导入安全范围扩至 Windows + Chrome/Edge ≥127**（#69 fail-closed）；另有 #78 Termux 文档、#79 headless UA 版本探测、#80 `ego_script` page 门面文档、macOS 27 / Chrome 156 复测记录。
-- **v0.9.2**：**macOS 开箱可用**（#65/#68，社区 PR [#72](https://github.com/omdsh-dev/dsh-ego-browser/pull/72) 由 @syjnzh918 提供并移植到当前主线）——自动探测 `/Applications` 与 `~/Applications` 下 Chrome / Chromium / Edge / Brave 的 `.app` 内二进制，并像 Windows 一样注入 `EGO_LINUX_CHROME`；headed 路径不再要求 Xvfb（macOS GUI 是 Aqua/Quartz、永不导出 `$DISPLAY`，`isHeadlessDetected` 继续排除 darwin 以保留 #16 的真实窗口能力）。社区真机复测（0.9.2）：**macOS 27.0.1 arm64 + Chrome 156.0.8078.47**（此前另有一次 macOS arm64 + Chrome 154 验证），`chromePath` 留空、无 `--headless`，冷启动 → navigate → 截图 → `ego_doctor` 全通。
-- **v0.9.1**：**观察窗尺寸同步真实窗口**——面板「打开真实页 / 弹出窗口」行新增 **🔒/🔓 尺寸同步** 开关：解锁后拖动侧边栏宽度、或直接拖画面右侧/底部/右下角手柄，会按拖动**增量** 1:1 缩放 agent 浏览器真实窗口；**尺寸预设**（16:9 / 4:3 / 21:9 / 1:1 / 9:16）一键设定窗口比例；页面标题与 URL 移入实时状态栏。**帧链路性能**：按 `cdpFps` 做源端抽帧、采集宽度跟随面板尺寸、窗口隐藏/最小化自动停流、TUI 设置新增「关闭实时画面传输」，实测总 CPU 约减半。**输入与稳定性修复**：窗口缩放后点击坐标不再偏移；拖动缩放不再卡顿；面板先于浏览器打开时 SSE 会自动重连接上。
-- **v0.9.0**：**dsh-TUI 支持**——在 dsh-TUI 宿主中可选注册 Agent Browser 设置页、工具活动状态栏与有限通知；右侧栏面板展示浏览器状态、按任务空间分组的标签、人机验证提示与最近动作，并支持键盘操作（选标签、弹出真实窗口、关标签、落盘登录态、刷新）；v0.9.3 起 TUI 面板改为**纯文字**（不再显示缩略图，也不请求任何截图/画面）。所有 TUI 服务缺席时静默降级，Web/桌面端行为不变。合并社区 PR #74/#75/#76（ccch1mneyyy）。
-- **v0.8.8**：**原生右侧边栏**——观察窗优先注册进 DSH 自带的右侧边栏（`sidebar.right.pane.tab` + guide 入口 + 自绘图标），`dsh-better-sidebar` 作为可选回退（v0.9.3 起移除浮动球回退）；服务晚于插件就绪时用 `ctx.inject` 等待。**常驻执行器（可选）**——`ego_*` 调用复用同一个 `ego-browser --serve` 进程，首次启动后每次 ~1–2 ms（一次性 spawn 约 340 ms）；浏览器被停/崩溃后自动回退一次性 spawn 恢复，再回到常驻；已写出的请求不重试。**稳定性**——`reconcile()` 清扫不属于任何 space 的孤儿标签（#67），冷启动不再堆积标签；Windows 上浏览器启动失败不再空等 Xvfb。**登录导入**——`ego_login_import` 从"全禁"改为仅 Windows + Chrome ≥155 拒绝（#69；v0.9.3 起扩展到 Windows + Chrome/Edge ≥127，理由见下）。
-- **v0.8.7**：**工具语义修复**——`ego_wait_for_url` 先比对当前 URL 再等未来导航（带 `matchedCurrent`）、`ego_wait_for_response` 超时不再抛错、`ego_dialog` 失败时给出可执行提示、`ego_script`/`ego_cli` 文档写明 `@@DSH_RESULT@@` 哨兵并支持最后一行 JSON 兜底。**Windows 稳定性**——`clearProfileLock()` 在 win32 上真正清理孤儿 Chrome（此前是永久 no-op，一次非优雅退出会让 agent 浏览器再也打不开）。**安全**——`ego_login_import` 默认禁用（fail-closed，`EGO_LINUX_LOGIN_IMPORT_FORCE=1` 才放行）。**回收器**——`--stop` 后清理 `Default/Sessions/`，冷启动不再静默复活旧标签。**观感**——光标箭头与手形不再重叠；CDP 预览默认宽度 960 → 1280。合并 PR #63（`--serve` 常驻传输，默认仍走 spawn 路径）。
-- **v0.8.6**：登录态导入安全加固（#61 不再可能损坏源 cookie 库）、人机验证误报修复（#62，loopback 不探测、要求挑战短语）、DSH 0.1.7 设置页适配（插件页行配置 + `settings/document-updated` 订阅）。
-- **v0.8.0**：**侧边栏 Tab 集成**——当 `dsh-better-sidebar` 可用时，实时查看窗注册为侧边栏原生 Tab（而非浮动浮窗），`ego_browser` 工具首次调用自动展开；内置 `EgoBrowserTab` React 组件 + `LivePreviewController` 实时帧管道。`dsh-better-sidebar` **不是 peer 依赖**（`ctx.get()` 机会性消费），没装就退回浮动浮窗，两种部署都干净。
-- **v0.7.0**：观察窗状态灯**干活常绿、空闲呼吸**；`ego_script` 每次运行超时 `timeoutMs` 真正生效；前端 `frameCache`/`pageMeta` 按标签清理 + 上限兜底，杜绝长会话内存增长；状态路径家目录回退改 `os.homedir()` 跨平台化；新增 `.gitattributes` 统一 LF 换行。
-- **v0.6.1**：卸载不再阻塞宿主退出（自愈链路稳定）；观察窗 worker **单实例守卫** + stale 状态清理；登录/人机验证引导条可关闭且互斥；**观察窗主动跟随 agent 正在操作的页面**（不再被后台重绘页抢占视图）。
-- **v0.6.0**：工程收敛——`lib/` 定为唯一源，`build` 改语法校验，杜绝"一构建全回归"。（TS 重构后源码移至 `src/`，`lib/` 为构建产物，见「开发」一节。）
-- **v0.5.0**：实时 SSE 推流 + 监控窗直接操作 agent 浏览器。
-- **v0.4.0**：Windows 适配。
-- 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
-
----
 
 ## 前置条件
 
@@ -307,7 +267,7 @@ Chrome came up on port 6668 but exposed no WebSocket URL within 20000ms
 **方式 B：命令行（npm，推荐）**：
 
 ```sh
-dsh plugin --profile <profile> add dsh-ego-browser@0.17.1
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.2
 dsh plugin --profile <profile> list                 # 应看到 dsh-ego-browser
 # 升级
 dsh plugin --profile <profile> add dsh-ego-browser@latest
@@ -317,7 +277,7 @@ dsh plugin --profile <profile> add dsh-ego-browser@latest
 
 ```sh
 dsh plugin --profile <profile> add https://github.com/omdsh-dev/dsh-ego-browser.git
-dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.1.tgz
+dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.2.tgz
 ```
 
 > **从旧版本升级（DSH Desktop 2.0.5+）**：本插件包名是 **`dsh-ego-browser`**（非 `@dsh-external/ego-browser`）。DSH Desktop 2.0.5 起增加了「profile 依赖名 == 包实际 name」的一致性校验，若 profile 仍用旧名 `@dsh-external/ego-browser` 引用，启动会挂进恢复模式（`profile package identity is invalid for @dsh-external/ego-browser`）。升级到 2.0.5 后请把 profile 的 `package.json` 依赖键 **和** `dsh.profile.bundles` 条目**两处**都改为 `dsh-ego-browser`：
@@ -350,7 +310,7 @@ dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.1.tgz
 
 ```sh
 pkg install chromium            # Termux x11 仓库；约 159 MB deb / 644 MB 安装后
-dsh plugin --profile <profile> add dsh-ego-browser@0.17.1
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.2
 ```
 
 - `chromium-browser` 已在 `COMMON_CHROME_BINS` 中，`ego_doctor` 会自动探测 `/data/data/com.termux/files/usr/bin/chromium-browser`，**无需**设置 `chromePath`
