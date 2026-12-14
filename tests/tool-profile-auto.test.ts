@@ -27,10 +27,10 @@ type RegisterOptions = { when?: (context: unknown) => boolean | Promise<boolean>
 type Captured = { tool: RegisteredTool; options?: RegisterOptions }
 function reader(text: string) { return { readFrom: () => ({ text, nextOffset: text.length, lossy: false }) } }
 
-/** The 37-tool surface as registered today by the full profile. */
+/** The 38-tool surface as registered today by the full profile. */
 const FULL_TOOL_NAMES = [
   'ego_auth_flush', 'ego_captcha', 'ego_cdp', 'ego_check', 'ego_click', 'ego_cli',
-  'ego_dialog', 'ego_doctor', 'ego_download', 'ego_drag', 'ego_fill', 'ego_help',
+  'ego_dialog', 'ego_doctor', 'ego_download', 'ego_drag', 'ego_dsh_open', 'ego_fill', 'ego_help',
   'ego_hover', 'ego_http', 'ego_js', 'ego_key', 'ego_login_import', 'ego_navigate',
   'ego_page_info', 'ego_read_element', 'ego_replay', 'ego_screenshot', 'ego_script',
   'ego_scroll', 'ego_select', 'ego_snapshot', 'ego_space_close', 'ego_space_open',
@@ -100,7 +100,7 @@ describe('toolProfile=auto lazy long tail (issue #119)', () => {
     }
     // The long tail is registered (with a `when` predicate) but not admitted yet.
     expect(b.lazyNames().sort()).toEqual(FULL_TOOL_NAMES.filter((name) => !AUTO_CORE_TOOL_NAMES.has(name)).sort())
-    expect(b.lazyNames()).toHaveLength(37 - 8)
+    expect(b.lazyNames()).toHaveLength(38 - 8)
     // Every gated predicate is false before activation.
     for (const [name, { options }] of b.registry) {
       if (options?.when) expect(options.when({}), name).toBe(false)
@@ -108,7 +108,7 @@ describe('toolProfile=auto lazy long tail (issue #119)', () => {
     b.dispose()
   })
 
-  it('admits the full 37-tool surface after one ego_* call, and keeps the core', async () => {
+  it('admits the full 38-tool surface after one ego_* call, and keeps the core', async () => {
     const b = bench({ toolProfile: 'auto' })
     expect(b.admittedNames()).toHaveLength(8)
     await b.call('ego_status', {})
@@ -153,7 +153,7 @@ describe('toolProfile=auto lazy long tail (issue #119)', () => {
 })
 
 describe('toolProfile=full / lite regression', () => {
-  it('full still registers all 37 tools with no `when` gating', () => {
+  it('full still registers all 38 tools with no `when` gating', () => {
     const b = bench({ toolProfile: 'full' })
     expect(b.names()).toEqual(FULL_TOOL_NAMES.sort())
     for (const [, { options }] of b.registry) expect(options?.when).toBeUndefined()
@@ -200,7 +200,7 @@ describe('toolProfile switching across mounts', () => {
     const b3 = bench({ toolProfile: 'auto' }, shared)
     expect(b3.admittedNames()).toEqual([...AUTO_CORE_TOOL_NAMES].sort())
     expect(b3.names()).toEqual(FULL_TOOL_NAMES.sort())
-    expect(b3.lazyNames()).toHaveLength(29)
+    expect(b3.lazyNames()).toHaveLength(30)
     b3.dispose()
   })
 })

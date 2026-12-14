@@ -26,6 +26,15 @@ vi.mock('../src/ffmpeg-installation.ts', () => ({
   getSharedFfmpegInstallationManager: () => ({ check: async () => ({}) }),
 }))
 
+// The bundled-runtime branch reads browser state from the machine (browser.json
+// + DevToolsActivePort fallback). Another test file starting a real headless
+// browser can flip that to running=true mid-suite, which makes the
+// "bundled probe path" test nondeterministic. Pin the probe to "not running".
+vi.mock('../src/worker-client.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/worker-client.ts')>()
+  return { ...original, readBrowserStateWithFallback: async () => ({ running: false }) }
+})
+
 const BRIDGE = '/tmp/ego-cli-bridge.mjs'
 
 type RegisteredTool = {

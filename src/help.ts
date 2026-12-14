@@ -30,7 +30,7 @@ export const EGO_HELP_DOCS: Record<string, EgoHelpEntry> = {
     mode: 'inline',
     text:
       'ego-browser 结构化浏览器工具。导航/交互/观察/表单/网络/等待/键鼠皆有专项工具，另提供 ego_help(本索引)、ego_doctor(体检)、ego_cli/ego_script(自由脚本逃生舱)。' +
-      '分类见: tools / navigate / tabs / observe / input / keyboard-mouse / form / wait / network / download / captcha / login / login-import / script / doctor / discipline / errors / screenshots / gui-test。用 `topic` 查询，直接给工具名，或 topic=list 列出全部主题。',
+      '分类见: tools / navigate / dsh-web / tabs / observe / input / keyboard-mouse / form / wait / network / download / captcha / login / login-import / script / doctor / discipline / errors / screenshots / gui-test。用 `topic` 查询，直接给工具名，或 topic=list 列出全部主题。',
   },
   discipline: {
     mode: 'inline',
@@ -45,12 +45,17 @@ export const EGO_HELP_DOCS: Record<string, EgoHelpEntry> = {
   tools: {
     mode: 'inline',
     text:
-      '工具清单: ego_status, ego_space_open, ego_space_close, ego_snapshot, ego_verify, ego_navigate, ego_tabs, ego_click(+double), ego_fill, ego_js, ego_cdp, ego_screenshot(+selector), ego_page_info, ego_wait, ego_wait_for_selector, ego_wait_for_url, ego_wait_for_response, ego_wait_for_human, ego_key(+text/type), ego_hover, ego_read_element, ego_select, ego_drag, ego_scroll, ego_upload, ego_check, ego_dialog, ego_download, ego_http, ego_captcha, ego_auth_flush, ego_login_import, ego_replay, ego_help, ego_doctor, ego_cli, ego_script。',
+      '工具清单: ego_status, ego_space_open, ego_space_close, ego_snapshot, ego_verify, ego_navigate, ego_dsh_open, ego_tabs, ego_click(+double), ego_fill, ego_js, ego_cdp, ego_screenshot(+selector), ego_page_info, ego_wait, ego_wait_for_selector, ego_wait_for_url, ego_wait_for_response, ego_wait_for_human, ego_key(+text/type), ego_hover, ego_read_element, ego_select, ego_drag, ego_scroll, ego_upload, ego_check, ego_dialog, ego_download, ego_http, ego_captcha, ego_auth_flush, ego_login_import, ego_replay, ego_help, ego_doctor, ego_cli, ego_script。',
+  },
+  'dsh-web': {
+    mode: 'lookup',
+    text:
+      'ego_dsh_open: 在 agent 浏览器里打开本机 DSH Web 界面（设置、观察窗等）。浏览器还没有 DSH 登录态时，工具用宿主提供的回环启动 token 入口自动换一次登录 cookie——等同于你手动粘贴「设置 → 远程连接」的登录链接，但不用用户操作。只对宿主自己的本机回环地址生效；普通网站用 ego_navigate。返回与日志里不会出现 token。',
   },
   navigate: {
     mode: 'lookup',
     text:
-      'ego_navigate: 打开 URL。默认 reuse=origin：同源已开标签页会被复用并就地导航；reuse=exact 只在完全相同的 URL 已打开时切换（不重载）；reuse=none 始终导航当前标签页。不要重复导航到已打开的 URL。ego_wait_for_url: 等跳转(登录/分页)。',
+      'ego_navigate: 打开 URL。默认 reuse=origin：同源已开标签页会被复用并就地导航；reuse=exact 只在完全相同的 URL 已打开时切换（不重载）；reuse=none 始终导航当前标签页。不要重复导航到已打开的 URL。ego_wait_for_url: 等跳转(登录/分页)。打开本机 DSH 自己的 Web 界面用 ego_dsh_open（自动带登录）。',
   },
   tabs: {
     mode: 'lookup',

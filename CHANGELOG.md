@@ -2,6 +2,16 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [Unreleased] — 本机 DSH Web 自动登录（`ego_dsh_open`）
+
+DSH 0.3 起 Web 界面要登录（启动令牌 / 设备配对）；桌面窗口的内存私有凭据不进浏览器 Cookie，ego 浏览器打不开 DSH 自己的 Web 页面。新增 `ego_dsh_open`：宿主插件通过官方 `webserver/entry-url` 事件（与「设置 → 远程连接」的登录链接同一个来源）取到带 token 的本机入口，让 ego 浏览器导航一次完成 DSH 自己的 token 交换，之后用普通会话 Cookie 访问。只对宿主公布的回环地址生效；token 不进工具返回值、失败信息或轨迹（结果与错误均擦除）。普通网站仍用 `ego_navigate`；`full` 档 38 个工具，`lite` 仍是 20 个。
+
+### 测试
+- 新增 `tests/dsh-web-open.test.ts`（13 例）：loopback 判定、登录入口匹配（同源同路径、唯一 token）、`webserver/entry-url` 事件收集、非回环拒绝、无入口/无服务失败、结果与失败信息的 token 擦除。
+- `tests/tool-profile-auto.test.ts` 的工具清单 37 → 38（lite 不变）。
+- 全量 **893 passed / 8 skipped**，两份 `tsc --noEmit` exit 0；`tests/external-runtime.test.ts` 的 bundled 探测用例补上 `readBrowserStateWithFallback` 的 mock（此前它读真实磁盘状态，全量并行跑时会被机器上的浏览器状态带偏，偶发失败）。
+- **真机验证**（DSH Desktop 0.3.0-rc.2，`127.0.0.1:56140`）：此前用 `ego_navigate` 打开是「连接到此 Host」登录页；`ego_dsh_open` 返回 `{ok:true}`、`page.url = "http://127.0.0.1:56140/"`、`title = "DeepSeek Harness"`，可直接看到并操作已登录的 DSH Web，返回体不含 token。
+
 ## [0.17.1] - 2026-12-12 — 外部运行时（官方 ego lite 桥）兼容修复
 
 0.16.0 起就可以用「`egoBin` 指向一个 Node 桥 + `residentExecutor: false`」接管官方 ego lite（#132 的配方），不需要新功能。但 0.17.0 为了修 #134 引入的两处假设只对内置运行时成立，把这条配方弄坏了；本版只修这两处，不引入新设置。

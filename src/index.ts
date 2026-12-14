@@ -61,6 +61,7 @@ import { registerEgoBrowserGateway } from './gateway.ts'
 import { ResidentProcess, ResidentNotRunningError, type ResidentFrame } from './resident.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, parseJsonArg, asStringArray } from './util.ts'
+import { redactDshToken, resolveDshWebLoginUrl } from './dsh-web.ts'
 import type { AttachmentStoreLike, EgoContext, ImageAttachmentRefLike, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
 
 export const name = 'ego-browser'
@@ -2413,6 +2414,12 @@ interface EgoToolOptions {
   successHint?: (args: Record<string, unknown>, value: unknown) => string | undefined
   /** Files this call produced, surfaced as session deliverables. */
   deliverFiles?: (args: Record<string, unknown>, value: unknown) => DeliverableFile[]
+  /**
+   * Optional scrubber for a script-failure message (e.g. a secret that was
+   * embedded in a one-off navigation URL). Applied before the message is
+   * classified, returned or written to a trajectory.
+   */
+  redactError?: (message: string) => string
 }
 
 function observeEgoTool<T>(cfg: EgoRuntimeConfig, name: string, args: Record<string, unknown>, run: () => Promise<T> | T): Promise<T> {
@@ -2501,7 +2508,9 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
           // shows code/actionSent/retry/hint so the model can recover instead of
           // blindly replaying a non-idempotent action.
           if (!result.ok) {
-            const failure = failureValue(opts.name, result.error ?? 'ego-browser call failed')
+            const rawError = result.error ?? 'ego-browser call failed'
+            const errorText = typeof opts.redactError === 'function' ? opts.redactError(rawError) : rawError
+            const failure = failureValue(opts.name, errorText)
             recordTrajectory(cfg.trajectory, cfg.recordText, sessionId, {
               tool: opts.name,
               args,
@@ -2744,6 +2753,16 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   registerEgoStatus(ctx, cfg, reg)
   registerAuthFlush(ctx, cfg, reg)
   registerLoginImport(ctx, cfg, reg)
+  // DSH Web's own login entry: the host's advertised loopback URL plus the
+  // token-auth plugin's `webserver/entry-url` contribution (see ego_dsh_open).
+  let dshWebHost: unknown
+  ctx.inject?.(['webServer', 'webApp'], (dctx) => {
+    dshWebHost = dctx
+    return () => {
+      if (dshWebHost === dctx) dshWebHost = undefined
+    }
+  })
+  registerDshWebOpen(ctx, cfg, reg, () => dshWebHost)
   registerActionTools(ctx, cfg, reg)
   registerReplayTool(ctx, cfg, reg)
   registerHelpAndDoctor(ctx, cfg, reg)
@@ -3230,6 +3249,63 @@ function registerLoginImport(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     } as unknown as DefineToolOpts),
   )
 }
+/**
+ * `ego_dsh_open` — open this host's own DSH Web UI in the agent browser and
+ * sign it in through the host's loopback launch-token entry.
+ *
+ * The login URL is collected at call time via `webserver/entry-url` (the same
+ * event the official Remote Connection panel reads), used as a one-off
+ * navigation target, and scrubbed from every returned/logged value.
+ */
+function registerDshWebOpen(
+  ctx: EgoContext,
+  cfg: EgoRuntimeConfig,
+  reg: (tool: ToolHandle) => void,
+  getHost: () => unknown,
+): void {
+  let pending: { url: string; token: string } | undefined
+  reg(
+    defineEgoTool(ctx, cfg, {
+      name: 'ego_dsh_open',
+      description:
+        "Open this DSH Host's own Web UI (the local DSH Web app) in the agent browser. When the browser is not signed in to DSH yet, the tool signs it in using the host's local login entry (loopback only) and lands on the DSH Web home page. Use this — not ego_navigate — when you need to inspect or operate DSH Web itself (settings, watch panel, etc). The login token is never returned; the browser keeps the normal DSH session cookie for later calls.",
+      parameters: { space: spaceParam },
+      precheck: () => {
+        pending = undefined
+        const host = getHost()
+        if (!host) {
+          return failureValue(
+            'ego_dsh_open',
+            'ego_dsh_open: expected the host webApp/webServer services — this host has no DSH Web UI',
+          )
+        }
+        const resolved = resolveDshWebLoginUrl(host)
+        if (!resolved.ok) return failureValue('ego_dsh_open', `ego_dsh_open: ${resolved.error}`)
+        pending = { url: resolved.url, token: resolved.token }
+        return undefined
+      },
+      buildScript: (args) =>
+        navigateScript({
+          url: pending ? pending.url : '',
+          reuse: 'origin',
+          wait: true,
+          timeout: 20_000,
+          space: str(args.space, cfg.defaultSpace),
+        }),
+      transformValue: (_args, value) => {
+        const redacted = pending ? redactDshToken(value, pending.token) : value
+        pending = undefined
+        return redacted
+      },
+      redactError: (message) => {
+        const redacted = pending ? redactDshToken(message, pending.token) : message
+        pending = undefined
+        return redacted
+      },
+    }),
+  )
+}
+
 /** The structured action tools that drive `ego-browser nodejs`. */
 function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: ToolHandle) => void): void {
   const t = (opts: EgoToolOptions): ToolHandle => {

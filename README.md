@@ -62,7 +62,7 @@ cookie 值不出现在任何日志与输出中；导入是单次快照。配合�
 
 **常驻执行器（v0.8.8，可选，默认关闭）**：设置页「常驻执行进程」开启后，`ego_*` 调用复用同一个 `ego-browser --serve` 进程——首次调用支付启动开销，之后每次 **~1–2 ms**（一次性 spawn 基准 ~340 ms）。浏览器被空闲回收或崩溃后，下一次调用自动回退到一次性 spawn 并重新拉起浏览器（带启动重试），随后恢复常驻；**已经写出的请求不会重试**，避免重复点击/填表。空闲停止时间可配（默认 30 分钟）。
 
-把 [CitroLabs/ego-lite](https://github.com/CitroLabs/ego-lite)（给 AI Agent 用的 Chromium）接入 DeepSeek Harness：以 **默认 `full` 档 37 个结构化 `ego_*` 工具**驱动浏览器，并配一套**实时观察前端口**——agent 后台操作网页时，你能像看直播一样看到它正在浏览的每个页面，还能直接操作它。
+把 [CitroLabs/ego-lite](https://github.com/CitroLabs/ego-lite)（给 AI Agent 用的 Chromium）接入 DeepSeek Harness：以 **默认 `full` 档 38 个结构化 `ego_*` 工具**驱动浏览器，并配一套**实时观察前端口**——agent 后台操作网页时，你能像看直播一样看到它正在浏览的每个页面，还能直接操作它。
 
 **一点私藏的独特之处（self-observation）**：agent 用的就是这一个 Chromium——连它操作 **DSH 自身**（管理会话、任务看板、调设置）时，观察窗也实时显示、你能随时接手。不只是"看得见 agent 在网页上干活"，连 agent 操作 DSH 界面本身都是全程可见、可掌控的。
 
@@ -400,21 +400,25 @@ Metadata polling runs about every two seconds only while the panel is visible; t
 
 When the existing metadata response includes `capture`, the panel displays its backend, state and optional code in one line. This uses the same metadata refresh and starts no additional request or live stream; disabled relay or a stopped browser clears the row.
 
-## 工具清单（`full` 档 37 个，前缀 `ego_`，完整索引见 `ego_help`）
+## 工具清单（`full` 档 38 个，前缀 `ego_`，完整索引见 `ego_help`）
 
 | 类别 | 工具 |
 |---|---|
 | 任务空间 | `ego_space_open` `ego_space_close` `ego_status` |
 | 页面读取 | `ego_snapshot`（语义树） `ego_page_info` `ego_read_element` |
 | 标签管理 | `ego_tabs`（list / switch / open / close，targetId 稳定） |
-| 导航/等待 | `ego_navigate`（复用 tab） `ego_wait` `ego_wait_for_selector` `ego_wait_for_url` `ego_wait_for_response` |
+| 导航/等待 | `ego_navigate`（复用 tab） `ego_dsh_open`（打开本机 DSH Web 并自动登录） `ego_wait` `ego_wait_for_selector` `ego_wait_for_url` `ego_wait_for_response` |
 | 交互 | `ego_click` `ego_fill` `ego_hover` `ego_drag` `ego_select` `ego_check` `ego_key` `ego_scroll` |
 | 执行/调试 | `ego_js`（页面求值） `ego_cdp`（原始 CDP） `ego_cli`（任意 heredoc） `ego_script`（多步脚本） |
 | 输出 | `ego_screenshot` `ego_download` `ego_upload` |
 | 会话/安全 | `ego_auth_flush`（登录落盘） `ego_login_import`（登录态导入：`source=extension` 扩展桥接，或 `chrome/edge/brave` 安全复制） `ego_captcha` `ego_dialog` `ego_wait_for_human`（CAPTCHA/登录/2FA 阻塞等待） |
 | 元工具 | `ego_help` `ego_doctor` `ego_http` |
 
-> `ego_tabs` 为 0.9.4 新增，`ego_wait_for_human` 为 0.9.6 新增；当前共 35 个工具。
+> `ego_tabs` 为 0.9.4 新增，`ego_wait_for_human` 为 0.9.6 新增；当前共 38 个工具。
+
+### 打开本机 DSH Web（`ego_dsh_open`）
+
+DSH 0.3 起 Web 入口需要浏览器登录（启动令牌或设备配对），桌面窗口用的是另一套内存凭据，ego 浏览器拿不到。`ego_dsh_open` 让宿主插件通过官方的 `webserver/entry-url` 事件取到同一个带 `token` 的登录入口（就是「设置 → 远程连接」里复制的那条登录链接），把它当作一次导航目标：浏览器走完 DSH 自己的 token 交换，拿到正常的登录 Cookie 后落在首页。它只对宿主公布的**回环地址**（127.0.0.1 / localhost / ::1）生效；token 不会出现在工具返回值、提示或轨迹里。普通网站仍用 `ego_navigate`。需要 DSH 0.3.0+ 的 Web/Desktop 宿主且 token 登录未被禁用。
 >
 > `ego_tabs` 的 `open/close` 依赖运行时提供 `ego.createTab` / `browser.closeTab`（内置运行时完整支持；官方 ego lite 或精简桥缺失时会返回 `runtime capability missing`，不会让脚本崩溃）。
 
