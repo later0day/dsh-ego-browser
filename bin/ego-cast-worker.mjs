@@ -16,12 +16,14 @@ var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
 var __copyProps = (to, from, except, desc) => {
-	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
-		key = keys[i];
-		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
-			get: ((k) => from[k]).bind(null, key),
-			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
-		});
+	if (from && typeof from === "object" || typeof from === "function") {
+		for (let key of __getOwnPropNames(from)) if (!__hasOwnProp.call(to, key) && key !== except) {
+			desc = __getOwnPropDesc(from, key);
+			__defProp(to, key, {
+				get: desc && desc.get && !desc.configurable ? desc.get : () => from[key],
+				enumerable: !desc || desc.enumerable
+			});
+		}
 	}
 	return to;
 };
@@ -30,7 +32,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/constants.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/constants.js
 var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const BINARY_TYPES = [
 		"nodebuffer",
@@ -52,9 +54,10 @@ var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		NOOP: () => {}
 	};
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/buffer-util.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/buffer-util.js
 var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { websocketMask, websocketUnmask } = __require("http");
+	const { types: { isAnyArrayBuffer } } = __require("util");
 	const { EMPTY_BUFFER } = require_constants();
 	const FastBuffer = Buffer[Symbol.species];
 	/**
@@ -69,6 +72,33 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		if (list.length === 0) return EMPTY_BUFFER;
 		if (list.length === 1) return list[0];
 		const target = Buffer.allocUnsafe(totalLength);
+		let offset = 0;
+		for (let i = 0; i < list.length; i++) {
+			const buf = list[i];
+			target.set(buf, offset);
+			offset += buf.length;
+		}
+		if (offset < totalLength) return new FastBuffer(target.buffer, target.byteOffset, offset);
+		return target;
+	}
+	/**
+	* Merges an array of buffers into a new unpooled buffer.
+	*
+	* @param {Buffer[]} list The array of buffers to concat
+	* @param {Number} totalLength The total length of buffers in the list
+	* @return {Buffer} The resulting buffer
+	* @public
+	*/
+	function concatSlow(list, totalLength) {
+		if (list.length === 0) return EMPTY_BUFFER;
+		if (list.length === 1) {
+			const buf = list[0];
+			if (buf.length === buf.buffer.byteLength) return buf;
+			const target = Buffer.allocUnsafeSlow(buf.length);
+			target.set(buf);
+			return target;
+		}
+		const target = Buffer.allocUnsafeSlow(totalLength);
 		let offset = 0;
 		for (let i = 0; i < list.length; i++) {
 			const buf = list[i];
@@ -124,7 +154,7 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		toBuffer.readOnly = true;
 		if (Buffer.isBuffer(data)) return data;
 		let buf;
-		if (data instanceof ArrayBuffer) buf = new FastBuffer(data);
+		if (isAnyArrayBuffer(data)) buf = new FastBuffer(data);
 		else if (ArrayBuffer.isView(data)) buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength);
 		else {
 			buf = Buffer.from(data);
@@ -134,11 +164,13 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = {
 		concat,
+		concatSlow,
 		mask: _mask,
 		toArrayBuffer,
 		toBuffer,
 		unmask: _unmask
 	};
+	/* istanbul ignore else */
 	if (websocketMask) {
 		module.exports.mask = function(source, mask, output, offset, length) {
 			if (length < 24) _mask(source, mask, output, offset, length);
@@ -160,7 +192,7 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/limiter.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/limiter.js
 var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const kDone = Symbol("kDone");
 	const kRun = Symbol("kRun");
@@ -210,7 +242,7 @@ var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Limiter;
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/permessage-deflate.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/permessage-deflate.js
 var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const zlib = __require("zlib");
 	const bufferUtil = require_buffer_util();
@@ -228,6 +260,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 	const kCallback = Symbol("callback");
 	const kBuffers = Symbol("buffers");
 	const kError = Symbol("error");
+	const windowBitsRegex = /^(?:[89]|1[0-5])$/;
 	let zlibLimiter;
 	/**
 	* permessage-deflate implementation.
@@ -294,7 +327,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		/**
 		* Accept an extension negotiation offer/response.
 		*
-		* @param {Array} configurations The extension negotiation offers/reponse
+		* @param {Array} configurations The extension negotiation offers/response
 		* @return {Object} Accepted configuration
 		* @public
 		*/
@@ -359,7 +392,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		/**
 		* Normalize parameters.
 		*
-		* @param {Array} configurations The extension negotiation offers/reponse
+		* @param {Array} configurations The extension negotiation offers/response
 		* @return {Array} The offers/response with normalized parameters
 		* @private
 		*/
@@ -371,14 +404,12 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 					value = value[0];
 					if (key === "client_max_window_bits") {
 						if (value !== true) {
-							const num = +value;
-							if (!Number.isInteger(num) || num < 8 || num > 15) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
-							value = num;
+							if (!windowBitsRegex.test(value)) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
+							value = +value;
 						} else if (!this._isServer) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
 					} else if (key === "server_max_window_bits") {
-						const num = +value;
-						if (!Number.isInteger(num) || num < 8 || num > 15) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
-						value = num;
+						if (!windowBitsRegex.test(value)) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
+						value = +value;
 					} else if (key === "client_no_context_takeover" || key === "server_no_context_takeover") {
 						if (value !== true) throw new TypeError(`Invalid value for parameter "${key}": ${value}`);
 					} else throw new Error(`Unknown parameter "${key}"`);
@@ -453,7 +484,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 					callback(err);
 					return;
 				}
-				const data = bufferUtil.concat(this._inflate[kBuffers], this._inflate[kTotalLength]);
+				const data = (fin ? bufferUtil.concat : bufferUtil.concatSlow)(this._inflate[kBuffers], this._inflate[kTotalLength]);
 				if (this._inflate._readableState.endEmitted) {
 					this._inflate.close();
 					this._inflate = null;
@@ -545,140 +576,10 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		this[kCallback](err);
 	}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/validation.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/validation.js
 var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { isUtf8 } = __require("buffer");
 	const { hasBlob } = require_constants();
-	const tokenChars = [
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		1,
-		0,
-		1,
-		1,
-		1,
-		1,
-		1,
-		0,
-		0,
-		1,
-		1,
-		0,
-		1,
-		1,
-		0,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		0,
-		0,
-		0,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		1,
-		0,
-		1,
-		0,
-		1,
-		0
-	];
 	/**
 	* Checks if a status code is allowed in a close frame.
 	*
@@ -728,8 +629,138 @@ var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		isBlob,
 		isValidStatusCode,
 		isValidUTF8: _isValidUTF8,
-		tokenChars
+		tokenChars: [
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			1,
+			0,
+			1,
+			1,
+			1,
+			1,
+			1,
+			0,
+			0,
+			1,
+			1,
+			0,
+			1,
+			1,
+			0,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			0,
+			0,
+			0,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			1,
+			0,
+			1,
+			0,
+			1,
+			0
+		]
 	};
+	/* istanbul ignore else */
 	if (isUtf8) module.exports.isValidUTF8 = function(buf) {
 		return buf.length < 24 ? _isValidUTF8(buf) : isUtf8(buf);
 	};
@@ -740,7 +771,7 @@ var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/receiver.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/receiver.js
 var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Writable } = __require("stream");
 	const PerMessageDeflate = require_permessage_deflate();
@@ -818,7 +849,10 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		* @private
 		*/
 		_write(chunk, encoding, cb) {
-			if (this._opcode === 8 && this._state == GET_INFO) return cb();
+			if (this._errored || this._opcode === 8 && this._state === GET_INFO) {
+				cb();
+				return;
+			}
 			if (this._maxBufferedChunks > 0 && this._buffers.length >= this._maxBufferedChunks) {
 				cb(this.createError(RangeError, "Too many buffered chunks", false, 1008, "WS_ERR_TOO_MANY_BUFFERED_PARTS"));
 				return;
@@ -836,13 +870,28 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		*/
 		consume(n) {
 			this._bufferedBytes -= n;
-			if (n === this._buffers[0].length) return this._buffers.shift();
+			if (n === this._buffers[0].length) {
+				const buf = this._buffers.shift();
+				if (!this._fin && !this._compressed && this._state === GET_DATA && buf.length !== buf.buffer.byteLength) {
+					const dst = Buffer.allocUnsafeSlow(n);
+					dst.set(buf);
+					return dst;
+				}
+				return buf;
+			}
 			if (n < this._buffers[0].length) {
 				const buf = this._buffers[0];
 				this._buffers[0] = new FastBuffer(buf.buffer, buf.byteOffset + n, buf.length - n);
+				if (!this._fin && !this._compressed && this._state === GET_DATA) {
+					const dst = Buffer.allocUnsafeSlow(n);
+					dst.set(new Uint8Array(buf.buffer, buf.byteOffset, n));
+					return dst;
+				}
 				return new FastBuffer(buf.buffer, buf.byteOffset, n);
 			}
-			const dst = Buffer.allocUnsafe(n);
+			let dst;
+			if (!this._fin && !this._compressed && this._state === GET_DATA) dst = Buffer.allocUnsafeSlow(n);
+			else dst = Buffer.allocUnsafe(n);
 			do {
 				const buf = this._buffers[0];
 				const offset = dst.length - n;
@@ -899,7 +948,11 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				this._loop = false;
 				return;
 			}
-			const buf = this.consume(2);
+			let buf = this._buffers[0];
+			if (buf.length > 2) {
+				this._bufferedBytes -= 2;
+				this._buffers[0] = new FastBuffer(buf.buffer, buf.byteOffset + 2, buf.length - 2);
+			} else buf = this.consume(2);
 			if ((buf[0] & 48) !== 0) {
 				cb(this.createError(RangeError, "RSV2 and RSV3 must be clear", true, 1002, "WS_ERR_UNEXPECTED_RSV_2_3"));
 				return;
@@ -1203,7 +1256,7 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Receiver;
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/sender.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/sender.js
 var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Duplex } = __require("stream");
 	const { randomFillSync } = __require("crypto");
@@ -1701,7 +1754,7 @@ var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		sender.onerror(err);
 	}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/event-target.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/event-target.js
 var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { kForOnEventAttribute, kListener } = require_constants();
 	const kCode = Symbol("kCode");
@@ -1931,7 +1984,7 @@ var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		else listener.call(thisArg, event);
 	}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/extension.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/extension.js
 var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -2076,7 +2129,7 @@ var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		parse
 	};
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/websocket.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/websocket.js
 var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const https = __require("https");
@@ -2735,7 +2788,13 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				}
 			}
 			if (opts.auth && !options.headers.authorization) options.headers.authorization = "Basic " + Buffer.from(opts.auth).toString("base64");
-			req = websocket._req = request(opts);
+			try {
+				req = websocket._req = request(opts);
+			} catch (err) {
+				if (websocket._redirects === 0) throw err;
+				emitErrorAndClose(websocket, err);
+				return;
+			}
 			if (websocket._redirects) websocket.emit("redirect", websocket.url, req);
 		} else req = websocket._req = request(opts);
 		if (opts.timeout) req.on("timeout", () => {
@@ -2833,7 +2892,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	* Emit the `'error'` and `'close'` events.
 	*
 	* @param {WebSocket} websocket The WebSocket instance
-	* @param {Error} The error to emit
+	* @param {Error} err The error to emit
 	* @private
 	*/
 	function emitErrorAndClose(websocket, err) {
@@ -3023,7 +3082,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	/**
 	* The `Sender` error event handler.
 	*
-	* @param {Error} The error
+	* @param {Error} err The error
 	* @private
 	*/
 	function senderOnError(err) {
@@ -3107,7 +3166,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		}
 	}
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/stream.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/stream.js
 var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	require_websocket();
 	const { Duplex } = __require("stream");
@@ -3222,7 +3281,7 @@ var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = createWebSocketStream;
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/subprotocol.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/subprotocol.js
 var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -3260,7 +3319,7 @@ var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = { parse };
 }));
-// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/websocket-server.js
+// node_modules/.pnpm/ws@8.23.2/node_modules/ws/lib/websocket-server.js
 var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const http = __require("http");
@@ -3452,7 +3511,7 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 			socket.on("error", socketOnError);
 			const key = req.headers["sec-websocket-key"];
 			const upgrade = req.headers.upgrade;
-			const version = +req.headers["sec-websocket-version"];
+			const version = req.headers["sec-websocket-version"];
 			if (req.method !== "GET") {
 				abortHandshakeOrEmitwsClientError(this, req, socket, 405, "Invalid HTTP method");
 				return;
@@ -3465,7 +3524,7 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 				abortHandshakeOrEmitwsClientError(this, req, socket, 400, "Missing or invalid Sec-WebSocket-Key header");
 				return;
 			}
-			if (version !== 13 && version !== 8) {
+			if (version !== "13" && version !== "8") {
 				abortHandshakeOrEmitwsClientError(this, req, socket, 400, "Missing or invalid Sec-WebSocket-Version header", { "Sec-WebSocket-Version": "13, 8" });
 				return;
 			}
@@ -3502,7 +3561,7 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 			}
 			if (this.options.verifyClient) {
 				const info = {
-					origin: req.headers[`${version === 8 ? "sec-websocket-origin" : "origin"}`],
+					origin: req.headers[`${version === "8" ? "sec-websocket-origin" : "origin"}`],
 					secure: !!(req.socket.authorized || req.socket.encrypted),
 					req
 				};
