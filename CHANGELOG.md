@@ -2,15 +2,24 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
-## [Unreleased] — 本机 DSH Web 自动登录（`ego_dsh_open`）
+## [Unreleased] — 设置页分类抽屉 + 本机 DSH Web 自动登录（`ego_dsh_open`）
 
-DSH 0.3 起 Web 界面要登录（启动令牌 / 设备配对）；桌面窗口的内存私有凭据不进浏览器 Cookie，ego 浏览器打不开 DSH 自己的 Web 页面。新增 `ego_dsh_open`：宿主插件通过官方 `webserver/entry-url` 事件（与「设置 → 远程连接」的登录链接同一个来源）取到带 token 的本机入口，让 ego 浏览器导航一次完成 DSH 自己的 token 交换，之后用普通会话 Cookie 访问。只对宿主公布的回环地址生效；token 不进工具返回值、失败信息或轨迹（结果与错误均擦除）。普通网站仍用 `ego_navigate`；`full` 档 38 个工具，`lite` 仍是 20 个。
+### 新增
+- **设置页分类抽屉**（「设置 → Agent 浏览器」）：原来平铺的 20 多个选项收进 **6 个分类卡片**（浏览器 / 会话与工具 / 性能与回收 / 观察窗与画质 / 页面视口 / 登录与数据），点卡片从右侧滑出抽屉；Esc、遮罩、× 均可关闭；不改保存语义——仍是一份共享草稿，卡片显示「N 项未保存」，保存一次提交所有 staged 字段。
+- **补齐 8 个此前不在设置页出现的选项**：每会话独立任务空间、操作规则注入、TUI 自动打开面板、轨迹、记录输入原文、视口宽高、设备像素比（`sessionScopedSpaces` / `rulesPrompt` / `tuiAutoOpenPanel` / `trajectory` / `recordText` / `viewportWidth` / `viewportHeight` / `deviceScaleFactor`）。`/ego/api/set` 的白名单同步补齐，否则 HTTP 层会把它们悄悄丢掉；`deviceScaleFactor` 的 0.25 步长改用 `Number()` 解析（之前 `parseInt` 会吞掉小数）。`toolProfile` 的下拉也补上 `auto`。
+- **`ego_dsh_open`**：DSH 0.3 起 Web 界面要登录（启动令牌 / 设备配对），桌面窗口的内存私有凭据不进浏览器 Cookie。宿主插件通过官方 `webserver/entry-url` 事件（与「设置 → 远程连接」的登录链接同一个来源）取到带 token 的本机入口，让 ego 浏览器导航一次完成 DSH 自己的 token 交换，之后用普通会话 Cookie 访问。只对宿主公布的回环地址生效；token 不进工具返回值、失败信息或轨迹（结果与错误均擦除）。普通网站仍用 `ego_navigate`；`full` 档 38 个工具，`lite` 仍是 20 个。
+
+### 其他
+- 新增 `settingsDraftFromConfig()`（load 与保存成功共用一份归一化，`toolProfile: auto` 不再被压成 `full`）；`dirty` 状态新增 `changedKeys` 供分类卡片显示未保存计数；保存后的提示改显示「已保存」而不是「保存」。
+- 补齐 en/zh 字典：`offLabel` / `onLabel` / `savedHint` / `saveFailed`，以及新设置的标签与说明。
+- README：展示图换成观察窗里打开 DSH Web 的新截图（`docs/assets/panel-live-view.png`），加目录，更新工具数 35 → 38 与版本兼容信息，新增「设置页：分类抽屉」与「打开本机 DSH Web」两节。
 
 ### 测试
 - 新增 `tests/dsh-web-open.test.ts`（13 例）：loopback 判定、登录入口匹配（同源同路径、唯一 token）、`webserver/entry-url` 事件收集、非回环拒绝、无入口/无服务失败、结果与失败信息的 token 擦除。
+- 新增 `tests/settings-groups.test.ts`（10 例）：31 个配置键恰好各属一个分组且都有字段定义、6 个分组的中英标题齐全、8 个补漏键存在、gateway 白名单与 schema 对齐、抽屉的 dialog / Escape / 遮罩 / dirty 计数 / reduced-motion 契约。
 - `tests/tool-profile-auto.test.ts` 的工具清单 37 → 38（lite 不变）。
-- 全量 **893 passed / 8 skipped**，两份 `tsc --noEmit` exit 0；`tests/external-runtime.test.ts` 的 bundled 探测用例补上 `readBrowserStateWithFallback` 的 mock（此前它读真实磁盘状态，全量并行跑时会被机器上的浏览器状态带偏，偶发失败）。
-- **真机验证**（DSH Desktop 0.3.0-rc.2，`127.0.0.1:56140`）：此前用 `ego_navigate` 打开是「连接到此 Host」登录页；`ego_dsh_open` 返回 `{ok:true}`、`page.url = "http://127.0.0.1:56140/"`、`title = "DeepSeek Harness"`，可直接看到并操作已登录的 DSH Web，返回体不含 token。
+- 全量 **903 passed / 8 skipped**，两份 `tsc --noEmit` exit 0；`tests/external-runtime.test.ts` 的 bundled 探测用例补上 `readBrowserStateWithFallback` 的 mock（此前它读真实磁盘状态，全量并行跑时会被机器上的浏览器状态带偏，偶发失败）。
+- **真机验证**（DSH Desktop 0.3.0-rc.2，`127.0.0.1:56140`）：此前用 `ego_navigate` 打开是「连接到此 Host」登录页；`ego_dsh_open` 返回 `{ok:true}`、`page.url = "http://127.0.0.1:56140/"`、`title = "DeepSeek Harness"`，可直接看到并操作已登录的 DSH Web，返回体不含 token。设置页实测：6 张分类卡片、逐个打开共 31 个控件；改值 → 卡片显示「1 项未保存」→ 关闭重开草稿仍在 → 放弃后回到原值；Esc / 遮罩 / × 均能关闭抽屉。
 
 ## [0.17.1] - 2026-12-12 — 外部运行时（官方 ego lite 桥）兼容修复
 

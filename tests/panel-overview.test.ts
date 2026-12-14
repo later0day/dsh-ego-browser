@@ -186,12 +186,20 @@ describe("release and headless", () => {
     expect(client).toContain("controller.noteReleased()");
   });
 
-  it("offers the headless switch in the settings card, saved like its siblings", () => {
-    expect(client).toContain("id: 'plugin-config-ego-browser-headless'");
-    expect(client).toContain("controller.edit('headless', v === 'true')");
-    // initial draft + both places a saved config is normalised back into the draft
-    expect(client).toMatch(/useMockKeychain: false, headless: false/);
-    expect(client.match(/headless: config\.headless === true/g)?.length).toBe(2);
+  it("offers the headless switch in the grouped settings form, saved like its siblings", () => {
+    // The field table drives the drawer: id, label/hint and boolean option
+    // labels all come from SETTINGS_FIELDS; edits go through the shared
+    // controller and boolean selects are coerced to real booleans.
+    expect(client).toContain(
+      "headless: { label: 'headless', hint: 'headlessHint', bool: true, options: boolOptions('headlessOff', 'headlessOn') }",
+    );
+    expect(client).toContain("id: 'plugin-config-ego-browser-' + key.toLowerCase()");
+    expect(client).toContain("spec.bool ? v === 'true' : v");
+    // count normalisation lives in the shared draft helper, called by load and
+    // by the save-success path.
+    expect(client).toContain("headless: flag(c.headless, false)");
+    expect(client).toContain("useMockKeychain: flag(c.useMockKeychain, false)");
+    expect(client.match(/s\.draft = settingsDraftFromConfig\(config, ffmpegStatus\)/g)?.length).toBe(2);
   });
 });
 

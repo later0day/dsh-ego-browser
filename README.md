@@ -18,17 +18,19 @@
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omdsh-dev/dsh-ego-browser/master/docs/assets/panel-live-view.png"
-       alt="Agent 浏览器侧栏：实时画面、标签页、尺寸同步与登录态入口"
+       alt="Agent 浏览器侧栏：在观察窗里直接打开并操作 DSH 自己的 Web 界面（127.0.0.1:56140）"
        width="760">
   <br>
-  <sub>右侧边栏实时显示 agent 正在操作的页面；可直接点击 / 滚动 / 输入，或点「弹出窗口」接管。</sub>
+  <sub>右侧边栏实时显示 agent 正在操作的页面——这里 agent 用 <code>ego_dsh_open</code> 登录并打开了 DSH 自己的 Web 界面（127.0.0.1:56140）。可直接点击 / 滚动 / 输入，或点「弹出窗口」接管。</sub>
 </p>
+
+**目录**：[快速启动](#-快速启动) · [核心优势](#我们的真正优势不是口号是能对照代码和竞品核实的能力) · [近期亮点](#-近期亮点) · [运行时选型](#运行时选型内置运行时-vs-官方-ego-lite) · [安装](#安装) · [在 dsh-TUI 中](#在-dsh-tui-中) · [工具清单](#工具清单full-档-38-个前缀-ego_-完整索引见-ego_help) · [观察窗怎么用](#观察窗怎么用) · [工作原理](#工作原理) · [已知限制](#已知限制诚实说明) · [开发](#开发)
 
 ### 版本兼容矩阵
 
 | 依赖 | 最低版本 | 推荐版本 | 说明 |
 |---|---|---|---|
-| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持原生右侧边栏；v0.17.0 起在 `0.2.2-rc.5` / `0.2.3-alpha.x` / `0.3.0-alpha.1` 上验证通过） | 顶层 `engines.dsh` 声明地板（v0.17.0 起；宿主一旦读到该字段就忽略 peer）。范围故意不设上界：本插件用到的宿主能力全部探测后降级，硬上界只会在宿主升版时把用户挡成 `incompatible`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
+| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持原生右侧边栏；v0.17.0 起在 `0.2.2-rc.5` / `0.2.3-alpha.x` / `0.3.0-alpha.1` 上验证通过；当前开发版在 `0.3.0-rc.2` 桌面上验证） | 顶层 `engines.dsh` 声明地板（v0.17.0 起；宿主一旦读到该字段就忽略 peer）。范围故意不设上界：本插件用到的宿主能力全部探测后降级，硬上界只会在宿主升版时把用户挡成 `incompatible`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
 | **dsh-better-sidebar** | `0.12.2`（可选） | `≥ 0.17.1` | 官方右侧边栏不可用时的可选侧栏回退（v0.9.3 起不再回退浮动球）；`< 0.12.2` 可运行但外部链接拦截（`urlTarget`）静默降级 |
 | **dsh-TUI**（可选） | — | 提供 `tuiSettingsSections` / `tuiStatus` / `tuiToast` / `tuiPanels` 的版本 | 按服务能力启用设置页、底栏状态、通知、纯文字侧栏面板；缺席时静默跳过，无额外 I/O |
 | **Node.js** | `22` | — | harness 环境自带 |
@@ -92,7 +94,7 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.1
 
 | 能力 | ego-browser（本仓库） | 同类插件（Da1dr1em/dsh-ego-browser） |
 |---|---|---|
-| 结构化工具数 | **35 个**，职责单一、可确定性调用 | **3 个**（`run`/`help`/`status`） |
+| 结构化工具数 | **38 个**，职责单一、可确定性调用 | **3 个**（`run`/`help`/`status`） |
 | 实时观察窗（CDP JPEG / FFmpeg H.264 双后端 + 标签条 + 历史抽屉） | ✅ 有 | ❌ 无 |
 | 监控窗鼠标**直接操作**真实浏览器（点击/拖拽/滚动回传 CDP） | ✅ 有 | ❌ 无 |
 | worker 单实例守卫 + 崩溃/重复自愈 | ✅ 有 | ❌ 无 |
@@ -104,7 +106,7 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.1
 - **看得到**：别家是"跑完告诉你结果"的黑盒；我们实时推流，你**看着 agent 操作**，卡在验证码/走岔立刻发现。
 - **控得住**：别家只读；我们监控窗**直接驱动**同一个 agent 浏览器，需要时你亲手接管（缩放/拖拽/点击），不必打断 agent 重来。
 
-> 以上对比基于公开可见的可核实事实：本仓库代码（`bin/ego-cast-worker.mjs` 实时推流 + CDP 输入回传、`lib/index.js` 35 个注册工具、`src/cast-server.ts`（构建进 `lib/index.js`）host 桥接）与同类插件的源码/README。此文档不含对任何他人的贬低——我们只陈述自己多实现并验证了哪些能力。
+> 以上对比基于公开可见的可核实事实：本仓库代码（`bin/ego-cast-worker.mjs` 实时推流 + CDP 输入回传、`lib/index.js` 38 个注册工具、`src/cast-server.ts`（构建进 `lib/index.js`）host 桥接）与同类插件的源码/README。此文档不含对任何他人的贬低——我们只陈述自己多实现并验证了哪些能力。
 
 **相对 [ego-lite](https://github.com/CitroLabs/ego-lite) 本体，我们多做了这些（都可对照本仓库代码核实）：**
 
@@ -139,6 +141,8 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.1
 
 ## ✨ 近期亮点
 
+- **当前开发版**：**设置页分类抽屉 + 自动打开本机 DSH Web** —— 「设置 → Agent 浏览器」从一长列平铺改为 6 张分类卡片，点开右侧抽屉管理（Esc / 遮罩 / × 关闭）；补齐此前没露面的 8 个选项（每会话独立空间、操作规则注入、轨迹、固定视口等）与 `toolProfile: auto`；新增 `ego_dsh_open`：用 DSH 官方 `webserver/entry-url` 的 loopback 登录入口自动换票，打开并操作本机 DSH Web（token 不进返回值、提示或轨迹）。
+- **v0.17.1**：**外部运行时（官方 ego lite 桥）兼容修复** —— `ego_tabs list` 不再因读不到 `browser.json` 而谎报未运行，外部运行时下按空间 pin tab；ego lite 缺失的报错改判 `BROWSER_DOWN` 并指向正确排查方向。
 - **v0.17.0**：**图标回归 + 只读 list 不再拉浏览器 + 设置页入口** —— 0.16.0 内联的 `data:` 图标被宿主判成非法元信息（插件卡片一行红字、图标不显示），已回退成包内相对路径并加契约测试；`ego_tabs({action:"list"})` 不再把没在运行的浏览器拉起来、也不再留下 `about:blank` 空窗口；配置多了一个「设置 › Agent 浏览器」入口；顶层 `engines.dsh` 显式声明，交付卡片改走 `agents.turnBoundaryOf` 以适配 DSH 0.3。
 - **v0.16.0**：**观察窗多页卡片 + 按需工具注入 + 无头模式** —— 每页一张带完整工具栏的卡片，另有「全部页面」缩略图总览、其他会话只读、按页人机验证；新增 `toolProfile: auto`（常驻 8 个核心工具，首次使用后自动补齐其余，空闲时工具定义省约 71%）、`headless` 设置、面板「释放浏览器」与按会话新建页面；同时修掉四个面板/worker 缺陷。
 - **v0.15.4**：**macOS 孤儿浏览器 + 面板空白 + 会话空间**——darwin 改用进程枚举精确清理抢占 profile 的 Chrome（不再删锁不杀进程）；`browser.json` 缺失时 worker 回退 `DevToolsActivePort` 恢复画面；`ego_space_open` 不再把模型赶进所有会话共享的 `default`。
@@ -416,15 +420,31 @@ When the existing metadata response includes `capture`, the panel displays its b
 
 > `ego_tabs` 为 0.9.4 新增，`ego_wait_for_human` 为 0.9.6 新增；当前共 38 个工具。
 
-### 打开本机 DSH Web（`ego_dsh_open`）
-
-DSH 0.3 起 Web 入口需要浏览器登录（启动令牌或设备配对），桌面窗口用的是另一套内存凭据，ego 浏览器拿不到。`ego_dsh_open` 让宿主插件通过官方的 `webserver/entry-url` 事件取到同一个带 `token` 的登录入口（就是「设置 → 远程连接」里复制的那条登录链接），把它当作一次导航目标：浏览器走完 DSH 自己的 token 交换，拿到正常的登录 Cookie 后落在首页。它只对宿主公布的**回环地址**（127.0.0.1 / localhost / ::1）生效；token 不会出现在工具返回值、提示或轨迹里。普通网站仍用 `ego_navigate`。需要 DSH 0.3.0+ 的 Web/Desktop 宿主且 token 登录未被禁用。
->
 > `ego_tabs` 的 `open/close` 依赖运行时提供 `ego.createTab` / `browser.closeTab`（内置运行时完整支持；官方 ego lite 或精简桥缺失时会返回 `runtime capability missing`，不会让脚本崩溃）。
 
 > 导航/等待语义（v0.9.7）：`ego_wait_for_url` 先比对当前 URL 再等未来导航，结果带 `matchedCurrent`；`ego_wait_for_response` 超时返回结构化 `reached:false`，不再抛错，并**默认回放当前文档已完成的请求**（`includeBuffered`，可传 `false` 回到严格只等未来事件）——所以 `page.goto()` 之后再去等那一次文档响应也能命中；跨 `ego_*` 调用仍然只能等到未来响应，触发动作与等待要放在同一个 `ego_script` 里。缓存命中的请求不产生网络事件，超时错误会点名具体 URL 并建议加 cache-busting 查询。`ego_script`/`ego_cli` 的脚本需以 `console.log('@@DSH_RESULT@@' + JSON.stringify({...}))` 结尾（忘记哨兵时会兜底解析最后一行 JSON，并标记 `fallback: true`）。
 
 > **`ego_script` 的 `page` 不是 Playwright API**（#80）：可用方法为 `goto reload info url title locator getByRole getByText getByLabel getByPlaceholder getByAltText getByTitle getByTestId waitForTimeout waitForLoadState waitForSelector waitForFunction waitForURL waitForRequest waitForResponse waitForEvent evaluate screenshot snapshot snapshotRaw elementCenter drainEvents screencast keyboard mouse`；**没有** `fill / click / type / press`——交互请用 `ego_fill` / `ego_click`，或 `page.locator(...)` 配合 `ego_*`。`page.goto()` 返回的也不是 Playwright Response，需要状态码请用 `ego_wait_for_response` 或 `page.info()`。
+
+
+### 打开本机 DSH Web（`ego_dsh_open`）
+
+DSH 0.3 起 Web 入口需要浏览器登录（启动令牌或设备配对），桌面窗口用的是另一套内存凭据，ego 浏览器拿不到。`ego_dsh_open` 让宿主插件通过官方的 `webserver/entry-url` 事件取到同一个带 `token` 的登录入口（就是「设置 → 远程连接」里复制的那条登录链接），把它当作一次导航目标：浏览器走完 DSH 自己的 token 交换，拿到正常的登录 Cookie 后落在首页。它只对宿主公布的**回环地址**（127.0.0.1 / localhost / ::1）生效；token 不会出现在工具返回值、提示或轨迹里。普通网站仍用 `ego_navigate`。需要 DSH 0.3.0+ 的 Web/Desktop 宿主且 token 登录未被禁用。
+
+### 设置页：分类抽屉（「设置 → Agent 浏览器」）
+
+设置页不再把 20 多个选项平铺成一列，而是 **6 个分类卡片**；点卡片从右侧滑出抽屉，只显示这一组的选项。抽屉可用 **Esc**、点遮罩或右上角 × 关闭；编辑仍写进同一份草稿，卡片上会显示「N 项未保存」，点「保存」一次提交全部改动。
+
+| 分组 | 管什么 |
+|---|---|
+| **浏览器** | 无头模式、浏览器路径、macOS Cookie 落盘修复、Chrome / ego-browser 附加参数 |
+| **会话与工具** | 任务空间沙盒隔离、每会话独立任务空间、工具精简模式（含 `auto`）、操作规则注入、TUI 自动打开面板 |
+| **性能与回收** | 常驻执行进程、常驻空闲停止、空闲自动回收 |
+| **观察窗与画质** | 禁用画面回传、捕获后端、画质档位、CDP 采集参数、FFmpeg 采集参数与安装、GitHub 镜像源 |
+| **页面视口** | 固定视口宽高、设备像素比 |
+| **登录与数据** | 登录态导入、工具调用轨迹、是否记录输入原文 |
+
+这一版顺带补齐了原来设置页没有露面的 8 个选项（每会话独立任务空间、操作规则注入、TUI 自动打开面板、轨迹、记录输入原文、视口宽高、设备像素比），并让 `toolProfile` 的 `auto` 选项可以选。
 
 ## 观察窗怎么用
 
