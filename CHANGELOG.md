@@ -2,7 +2,7 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
-## [Unreleased]
+## [0.17.3] - 2026-12-15 — 修复：登录 Cookie 真正落盘 + 快照 ref 跨快照保留（#139 / #141）
 
 ### 修复
 - **`ego_auth_flush` 现在真的把 cookie 落盘（#139）**：旧实现调用了 CDP 里不存在的 `Storage.flushCookies`，还把异常吞掉后返回 `flushed: total`——工具报告成功，但浏览器被强杀或宿主崩溃时，上次周期提交之后的登录 cookie 仍会丢。Chromium 只在干净退出时提交 cookie jar，所以现在先 `Storage.getCookies` 统计 jar，再 `Browser.close` 优雅关闭 agent 浏览器，并等 DevTools socket 实际关闭后才返回 `ok:true`；下一次 `ego_*` 调用照常冷启动新浏览器（沿用现有 resident 冷启动恢复路径）。`total` 是 jar 中的 cookie 数，`flushed` 是其中持久（非 `session`）cookie 数；读 jar 失败或浏览器未在时限内退出时返回 `ok:false` 与真实错误，不再假成功。工具超时 10s → 20s，HTTP 等待 8s → 12s。外部运行时（无内置浏览器/worker）仍返回 `no live browser`，cookie 由它自己管理。
