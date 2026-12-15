@@ -2,6 +2,20 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [Unreleased]
+
+### 修复
+- **`ego_auth_flush` 现在真的把 cookie 落盘（#139）**：旧实现调用了 CDP 里不存在的 `Storage.flushCookies`，还把异常吞掉后返回 `flushed: total`——工具报告成功，但浏览器被强杀或宿主崩溃时，上次周期提交之后的登录 cookie 仍会丢。Chromium 只在干净退出时提交 cookie jar，所以现在先 `Storage.getCookies` 统计 jar，再 `Browser.close` 优雅关闭 agent 浏览器，并等 DevTools socket 实际关闭后才返回 `ok:true`；下一次 `ego_*` 调用照常冷启动新浏览器（沿用现有 resident 冷启动恢复路径）。`total` 是 jar 中的 cookie 数，`flushed` 是其中持久（非 `session`）cookie 数；读 jar 失败或浏览器未在时限内退出时返回 `ok:false` 与真实错误，不再假成功。工具超时 10s → 20s，HTTP 等待 8s → 12s。外部运行时（无内置浏览器/worker）仍返回 `no live browser`，cookie 由它自己管理。
+- **快照 ref 不再每次快照全部失效（#141）**：`ref=N` 是 CDP `backendNodeId`，节点存活期间不变。runtime 的 `RefMap` 现在对同一文档的新快照做增量 upsert（上限 4096，满了淘汰最早插入的 ref；文档 URL 变化、main-frame 导航/重载或 runtime 不返回 URL 时清空）。插件侧 `SnapshotCache` 除当前文本外，还保留最近 24 个被取代代次的 ref 元数据（`backendNodeId` / role+name / 稳定 locator）：动作携带旧 `snapshotId` 时，只要目标 ref 仍在当前快照里就放行；已被重建的 ref 若能用稳定 locator（或退而求其次的唯一 role+name）唯一定位，`STALE_REF` 错误会直接给出新 ref（如 `ref=20 is now ref=59`），重试新 ref 即可；找不到或匹配到多个时报错并提示重新快照。旧 runtime 不返回 refs 时保持原有的严格拒绝行为。
+- **失效 ref 回退到 role+name 时不再猜第一个（#141）**：`DOM.getBoxModel` / `DOM.resolveNode` 命中失效 backendNodeId 后，回退匹配必须唯一；0 个或 >1 个都抛 `STALE_REF`（多个时带匹配数和 `ambiguous`），不会把点击/输入发给同名的另一个元素。运行时只在 `backendNodeId` 真正失效时才回退；仍存活且渲染中的节点不会走 role+name。
+- 工具描述 / `ego_help` / 操作规则同步：ref 是 `backendNodeId`，同一文档内节点存活时跨快照有效，文档导航或节点重建后失效；`snapshotId` 的宽松规则与错误里给新 ref 的约定写入 `snapshotIdParam`、`ego_snapshot`/`ego_click`/`ego_fill` 描述与 STALE_REF 提示。
+
+### 测试
+- 新增 `tests/auth-flush.test.ts`（8 例）：jar 统计（session vs 持久）、读 jar 后 `Browser.close` 且绝不调用 `Storage.flushCookies`、socket 在应答前关闭、先应答后关闭仍等 socket、超时不假成功、CDP 协议错误立即上报、读 jar 失败不关闭浏览器、监听器清理。
+- 新增 `tests/snapshot-refs.test.ts`（20 例）：旧 `snapshotId` + ref 仍在当前代次放行、diff 保持代次、重建节点按 locator 给出新 ref、无 locator 时唯一 role+name、歧义/消失拒绝、未知 id 保持旧错误、双目标动作逐个校验、代次历史有界、坏 refs 载荷与无 refs 的旧 runtime、`set()` 兼容、从 `selector`/`from`/`to` 提取 ref。
+- 新增 `tests/runtime-refmap.test.ts`（6 例，直接驱动 vendored harness + fake CDP）：同文档新快照后 ref 仍可解析、唯一 role+name 重绑到新 backendNodeId、两个同名匹配抛 `STALE_REF` 且不解析点击目标、零匹配抛错、URL 变化清空（`Unknown ref`）、4096 上限淘汰最早的 ref。
+- **真机验证**（真实 vendored runtime + 真实 Chrome headless，隔离的 LOCALAPPDATA/profile）：#139 设 `probe139=ok` 持久 cookie → 启动构建后的 `ego-cast-worker.mjs` → `POST /api/flush` 返回 `{ok:true,total:8,flushed:7}`（43ms）→ 浏览器 PID 已退出、旧 CDP 端口不可达、第二次 flush 返回 409 `no live browser` → 立即重新调用 `ego_*` 冷启动，`document.cookie` 仍含 `probe139=ok`。#141：同一文档两次 `snapshotRaw` 后旧 ref 点击成功（标题变为 `clicked:one`）；节点替换后旧 ref 唯一匹配新节点并点击成功（`clicked:new`）；删掉一个同名按钮再补一个后剩两个匹配，返回 `STALE_REF: ... 2 elements now match role=button name=计; ambiguous`，标题未变；导航到另一页后旧 ref 返回 `Unknown ref`，标题未变。
+
 ## [0.17.2] - 2026-12-15 — 设置页分类抽屉 + 本机 DSH Web 自动登录（`ego_dsh_open`）
 
 ### 新增

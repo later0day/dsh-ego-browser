@@ -81,7 +81,7 @@ const HINTS: Record<EgoFailureCode, string> = {
   SPACE_STALE:
     '任务空间已失效：插件会重置到空间名重试；仍失败就用 ego_space_open 重新打开。',
   STALE_REF:
-    '快照代次已过期：先 ego_snapshot 取新快照，再用新的 ref/loc 操作；不要复用旧 ref。',
+    'ref 已失效（节点被重建/替换或文档已导航）：错误里给出新 ref 时直接改用新 ref；否则先 ego_snapshot 再操作，不要复用旧 ref。',
   BROWSER_DOWN:
     '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。外部运行时（如接官方 ego lite 的桥）先确认 CLI 路径正确且 ego lite 正在运行。',
   NO_PAYLOAD:

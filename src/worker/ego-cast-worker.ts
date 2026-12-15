@@ -17,8 +17,11 @@ import { ViewportFitRegistry, TargetNotFoundError, PAGE_VIEWPORT_EXPRESSION, par
 import { createTaskSpaceReader, tagTargets } from '../task-spaces-file.ts'
 import { resolveBrowserEndpoint, resolveEgoProfileDir, type BrowserEndpoint, type BrowserStateSource } from './browser-endpoint.ts'
 import { FitIdleGuard, fitIdleClearMs, isPanelConsumerRequest } from './fit-idle.ts'
+import { flushAuthCookies } from './auth-flush.ts'
 
 const SENTINEL = '@@DSH_RESULT@@'
+/** Graceful Browser.close wait; the host tool's fetch timeout sits above this. */
+const FLUSH_CLOSE_TIMEOUT_MS = 5000
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || '/root'
 const IS_WIN = platform() === 'win32'
 const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, 'AppData', 'Local') : process.env.XDG_STATE_HOME || join(HOME, '.local', 'state')
@@ -808,16 +811,21 @@ async function main(): Promise<void> {
       if (req.method === 'POST' && url.pathname === '/api/close') { const { targetId } = await readJson(req); if (!active || !targetId) return sendJson(res, 400, { ok: false, error: 'targetId required' }); await active.cdp.call('Target.closeTarget', { targetId }); return sendJson(res, 200, { ok: true }) }
       if (req.method === 'POST' && url.pathname === '/api/flush') {
         if (!active) return sendJson(res, 409, { ok: false, error: 'no live browser' })
-        // Report the actual jar size before nudging Chrome to persist it. The
-        // old handler returned {ok:true} without counts, so callers saw
-        // total:0 even when the browser held cookies (#93).
-        let total = 0
-        try {
-          const jar = await active.cdp.call('Storage.getCookies', {}) as { cookies?: unknown[] }
-          total = Array.isArray(jar.cookies) ? jar.cookies.length : 0
-        } catch { /* leave 0 */ }
-        try { await active.cdp.call('Storage.flushCookies') } catch { /* best effort */ }
-        return sendJson(res, 200, { ok: true, total, flushed: total })
+        // #139: `Storage.flushCookies` does not exist in CDP. Chromium writes
+        // `<profile>/Default/Network/Cookies` when it exits cleanly, so a
+        // flush is a graceful `Browser.close` (see auth-flush.ts). The caller
+        // only gets ok:true once the DevTools socket has actually closed; the
+        // next ego_* call cold-starts a fresh browser.
+        const outcome = await flushAuthCookies(active, { closeTimeoutMs: FLUSH_CLOSE_TIMEOUT_MS })
+        if (!outcome.ok) {
+          return sendJson(res, 502, {
+            ok: false,
+            total: outcome.total,
+            flushed: 0,
+            error: outcome.error ?? 'browser did not close gracefully',
+          })
+        }
+        return sendJson(res, 200, { ok: true, total: outcome.total, flushed: outcome.persistent })
       }
       if (req.method === 'GET' && url.pathname === '/api/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' })

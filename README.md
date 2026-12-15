@@ -226,9 +226,11 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.2
 
 **已确认成因（#93）**：macOS 26/27 + Chrome 156 上，Chrome 走登录 Keychain 的加密/写入路径时，cookie jar 只在内存里、`Default/Cookies` 不落盘（`ego_auth_flush` 返回非零 `{total, flushed}`，但磁盘 0 行，重启后登录态丢失）。这不是任务空间配置或 profile 路径问题，而是 Chrome/Keychain 持久化层的问题；用 `--use-mock-keychain` 让 Chrome 改用 mock/test Keychain 即可恢复落盘（社区真机已验证：重启后探针 cookie 仍在）。
 
+> `ego_auth_flush` 的落盘方式（#139）：CDP 没有可用的 cookie 落盘命令，Chromium 只在干净退出时提交 cookie jar。因此 flush 现在读取 jar 后**优雅关闭 agent 浏览器**（`Browser.close`），等浏览器确实退出才返回 `ok:true`；下一次 `ego_*` 调用会在同一 profile 上冷启动新浏览器（期间观察窗无画面）。`total` 是 jar 里的 cookie 数，`flushed` 是其中可跨重启保留的持久 cookie 数（`session` cookie 不计）。浏览器没能在时限内退出时返回 `ok:false`，不再假报成功。
+
 **打开方式**：设置 → 插件 → ego-browser → **「macOS Cookie 落盘修复」** 选择「开启」（配置键 `useMockKeychain`，默认关闭、仅 macOS 生效），然后让浏览器**冷启动**一次（`ego-browser --stop` 或重启 DSH）——该开关只影响 Chrome 启动参数，浏览器是单例常驻，热改不会立即生效。
 
-**验证时注意：落盘是延迟的，不是立即的。** 实测在设置探针 cookie 并 `ego_auth_flush` 后立刻查 `Default/Cookies` 仍可能是 0 行，**约 60 秒后**才出现该行；所以判断是否生效要等一分钟再看（并核对 mtime 与行数），不要用 flush 后的瞬时结果下结论。
+**验证时注意**：现在 `ego_auth_flush` 返回 `ok:true` 时浏览器已完成优雅退出，可以直接检查 `Default/Cookies`，或者立刻重新调用一次 `ego_*` 冷启动后看登录 cookie 是否还在（#139 的实测方式）。如果 macOS 上 `ok:true` 后磁盘仍没有该行，就仍是上面 #93 的 Keychain 加密/写入问题，需要开 `--use-mock-keychain` 对照。
 
 > ⚠️ **开关开启后，只通过插件/DSH 启动浏览器。** 手工直接跑 `node runtime/ego-linux/bin/ego-browser.mjs` 或官方 CLI 会**绕过**插件的环境变量注入：Chrome 会以普通登录 Keychain 启动，无法解密此前用 mock Keychain 加密的 cookie，**已落盘的 cookie 会被清空**（#93 社区实测：1 行 → 0 行）。需要手工启动时，先关掉该开关并冷启动一次，再改用 `EGO_LINUX_USE_MOCK_KEYCHAIN=1` 自行注入。
 
@@ -436,7 +438,7 @@ DS Bot 用自己的自绘前端，不再加载 DSH Web 的客户端模块（`dsh
 
 托管 FFmpeg 安装到 `~/.dsh/cache/ego-browser/ffmpeg/`，不会写入插件目录。Windows/Linux 使用固定 BtbN release tag；macOS 使用固定的 `ffmpeg-static` GitHub release 资产（其 Intel/Apple Silicon 二进制分别来源于 Evermeet/OSXExperts）。所有下载均固定资源 SHA-256，只提取 FFmpeg 主程序，不安装 `ffprobe` 或 `ffplay`。Windows/Linux 解包使用系统 `tar`；缺少时会在下载前明确报错。
 
-> 登录态说明：多任务空间 Cookie 相互隔离，请在对应空间内登录。重启 DSH 后运行期登录态被清空（Chrome 运行期 Cookie 仅优雅关闭时落盘），需重登——扫码很快。
+> 登录态说明：多任务空间 Cookie 相互隔离，请在对应空间内登录。Chrome 运行时 Cookie 平时只在内存里、优雅关闭时才落盘；登录后（或结束任务前）调用 `ego_auth_flush`（观察窗登录引导条的「已登录，保存」是同一个动作）会优雅关闭 agent 浏览器以提交 cookie jar，下一次 `ego_*` 调用会冷启动新浏览器并恢复登录态。强杀 DSH/浏览器进程仍可能丢失尚未落盘的登录。
 
 ## 工作原理
 
@@ -466,7 +468,7 @@ pnpm run build   # tsdown 三 bundle：lib/index.js + lib/client.js + bin/ego-ca
 - **安装环境**：本仓库的 DSH peer 包不全在公共 npm registry。普通 `pnpm install` 可能在解析 `@deepseek-ai/*` peer 时失败；DSH profile 安装应提供这些 peer。CDP 不依赖 FFmpeg，也不会在插件安装阶段下载二进制。
 - **快照质量**：Linux 用 CDP `DOMSnapshot` 重建语义树，非 macOS 内核级，复杂 iframe/画布场景可能降级。
 - **宿主可靠性（Linux）**：未合并的社区 PR，跨 CLI 调用间可能丢 tab/空间状态；插件已内置防御，简单流程稳定，复杂流程可能需重试。
-- **登录态持久化**：Chrome 运行期 Cookie 仅优雅关闭时落盘，强杀重启需重登。
+- **登录态持久化**：Chrome 运行期 Cookie 仅优雅关闭时落盘；`ego_auth_flush` 会优雅关闭 agent 浏览器并等它退出后再报成功（下一次 `ego_*` 调用冷启动），强杀重启仍需重登。
 - 输出 schema 为宽松 `additionalProperties: true`，客户端以实际返回值为准。
 
 ## 许可与署名

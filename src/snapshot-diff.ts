@@ -152,16 +152,83 @@ export interface SnapshotObserveResult {
   note?: string
 }
 
+/**
+ * One ref from a snapshot's `refs` array (the runtime's structured half of the
+ * snapshot). `ref` is the stringified CDP backendNodeId — the same number that
+ * appears as `ref=N` in the semantic tree. `locator` is the runtime's stable
+ * `loc=` value (absent on older runtimes).
+ */
+export interface SnapshotRefMeta {
+  ref: string
+  role: string
+  name: string
+  locator?: string
+}
+
+/** Normalize the untrusted `refs` payload emitted by the snapshot script. */
+export function normalizeSnapshotRefs(input: unknown): SnapshotRefMeta[] {
+  if (!Array.isArray(input)) return []
+  const out: SnapshotRefMeta[] = []
+  const seen = new Set<string>()
+  for (const item of input) {
+    if (item === null || typeof item !== 'object') continue
+    const raw = item as Record<string, unknown>
+    const id =
+      typeof raw.backendNodeId === 'number' || typeof raw.backendNodeId === 'string'
+        ? String(raw.backendNodeId)
+        : ''
+    if (!/^\d+$/.test(id) || seen.has(id)) continue
+    seen.add(id)
+    out.push({
+      ref: id,
+      role: typeof raw.role === 'string' ? raw.role : '',
+      name: typeof raw.name === 'string' ? raw.name : '',
+      ...(typeof raw.locator === 'string' && raw.locator !== '' ? { locator: raw.locator } : {}),
+    })
+  }
+  return out
+}
+
+/** Refs of one earlier full snapshot; enough to recognise its elements later. */
+interface SnapshotGeneration {
+  id: string
+  refs: SnapshotRefMeta[]
+}
+
 interface SnapshotEntry {
   text: string
   id: string
+  refs: SnapshotRefMeta[]
+  /** Earlier full snapshots of this key, oldest first (metadata only). */
+  history: SnapshotGeneration[]
 }
 
-/** A bounded per-key cache of the last snapshot text. */
+export interface StaleRefVerdict {
+  ok: boolean
+  message: string
+}
+
+/**
+ * A bounded per-key cache of snapshot text plus the ref metadata of recent
+ * generations.
+ *
+ * `refs` are CDP backendNodeIds and stay valid for as long as the DOM node
+ * lives, even across newer snapshots of the same document. The plugin used to
+ * reject every action that carried an older snapshotId ("stale snapshot
+ * s1 -> s2"), which forced a full re-location after almost every observation.
+ * Now earlier generations are remembered by their ref metadata: an older
+ * snapshotId is accepted while its target ref is still present in the current
+ * generation; otherwise the error names the element's new ref when it can be
+ * identified unambiguously.
+ */
 export class SnapshotCache {
   private readonly entries = new Map<string, SnapshotEntry>()
   private seq = 0
-  constructor(private readonly maxEntries = 32) {}
+  constructor(
+    private readonly maxEntries = 32,
+    /** How many superseded generations per key stay eligible for this check. */
+    private readonly maxGenerations = 24,
+  ) {}
 
   private nextId(): string {
     this.seq = (this.seq + 1) >>> 0
@@ -177,9 +244,15 @@ export class SnapshotCache {
     return this.entries.get(key)?.id
   }
 
-  set(key: string, text: string, id?: string): void {
+  /** Ref metadata of the current generation (empty when none/unknown runtime). */
+  currentRefs(key: string): SnapshotRefMeta[] {
+    return this.entries.get(key)?.refs ?? []
+  }
+
+  private store(key: string, entry: SnapshotEntry): void {
+    // Map order doubles as LRU order: re-inserting moves the key to the end.
     this.entries.delete(key)
-    this.entries.set(key, { text, id: id ?? this.nextId() })
+    this.entries.set(key, entry)
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next()
       if (oldest.done === true) break
@@ -197,16 +270,22 @@ export class SnapshotCache {
    * The first diff call has no baseline, so it returns the full tree with
    * `baseline: true` (mirroring ZCode's "first observation is always complete").
    */
-  observe(key: string, text: string, opts: { diff: boolean; tries?: number }): SnapshotObserveResult {
-    if (!opts.diff) {
+  observe(
+    key: string,
+    text: string,
+    opts: { diff: boolean; tries?: number; refs?: unknown },
+  ): SnapshotObserveResult {
+    const existing = this.entries.get(key)
+    const refs = normalizeSnapshotRefs(opts.refs)
+    if (!opts.diff || existing === undefined) {
       const snapshotId = this.nextId()
-      this.set(key, text, snapshotId)
-      return { ok: true, text, tries: opts.tries, snapshotId }
-    }
-    const previous = this.entries.get(key)
-    if (previous === undefined) {
-      const snapshotId = this.nextId()
-      this.set(key, text, snapshotId)
+      // Archive the superseded generation (metadata only) so its snapshotId
+      // can still be recognised while its refs live on in the DOM.
+      const history = existing
+        ? [...existing.history, { id: existing.id, refs: existing.refs }].slice(-this.maxGenerations)
+        : []
+      this.store(key, { text, id: snapshotId, refs, history })
+      if (!opts.diff) return { ok: true, text, tries: opts.tries, snapshotId }
       return {
         ok: true,
         baseline: true,
@@ -218,11 +297,85 @@ export class SnapshotCache {
         note: diffNote(),
       }
     }
-    const diff = diffSnapshots(previous.text, text)
+    const diff = diffSnapshots(existing.text, text)
     // A diff describes the same ref generation as its baseline. Do not advance
-    // the generation here: only a full snapshot can make old refs stale.
-    this.set(key, text, previous.id)
-    return { ok: true, baseline: false, tries: opts.tries, snapshotId: previous.id, ...diff, note: diffNote() }
+    // the generation here: only a full snapshot starts a new one. A runtime
+    // that does not send refs keeps the metadata it had.
+    this.store(key, { ...existing, text, refs: opts.refs === undefined ? existing.refs : refs })
+    return { ok: true, baseline: false, tries: opts.tries, snapshotId: existing.id, ...diff, note: diffNote() }
+  }
+
+  /**
+   * Decide whether an action carrying `requestedSnapshotId` may still run
+   * (#141). `targetRefs` are the refs named by the action's selector args.
+   *
+   * - current id → always ok
+   * - an older remembered generation → ok only when every target ref is still
+   *   in the current generation (same backendNodeId)
+   * - when a target ref is gone, a unique current element with the same stable
+   *   locator (or, failing that, the same role+name) is reported as its new
+   *   ref; ambiguous or missing matches get an explicit error instead of a
+   *   guess
+   * - unknown/expired generation or non-ref targets → the historical stale error
+   */
+  checkRefGeneration(key: string, requestedSnapshotId: string, targetRefs: string[]): StaleRefVerdict {
+    const entry = this.entries.get(key)
+    const current = entry?.id
+    const plain = `stale snapshot: expected ${requestedSnapshotId}, current ${current ?? 'none'} — call ego_snapshot again`
+    if (entry === undefined || current === undefined) return { ok: false, message: plain }
+    if (requestedSnapshotId === current) return { ok: true, message: '' }
+    const generation = entry.history.find((g) => g.id === requestedSnapshotId)
+    if (generation === undefined) return { ok: false, message: plain }
+    if (targetRefs.length === 0) return { ok: false, message: plain }
+    const currentRefs = entry.refs
+    const pending: string[] = []
+    for (const ref of targetRefs) {
+      if (currentRefs.some((r) => r.ref === ref)) continue
+      const old = generation.refs.find((r) => r.ref === ref)
+      if (old === undefined) {
+        return {
+          ok: false,
+          message: `stale snapshot: expected ${requestedSnapshotId}, current ${current} — ref=${ref} is not part of snapshot ${requestedSnapshotId}; call ego_snapshot again`,
+        }
+      }
+      // Prefer the stable locator; fall back to role+name only when the
+      // locator no longer matches anything (older runtimes have none).
+      let candidates: SnapshotRefMeta[] =
+        old.locator === undefined ? [] : currentRefs.filter((r) => r.locator === old.locator)
+      if (candidates.length === 0) {
+        candidates = currentRefs.filter((r) => r.role === old.role && r.name === old.name)
+      }
+      if (candidates.length === 1) {
+        pending.push(`ref=${ref} is now ref=${candidates[0]!.ref}`)
+        continue
+      }
+      if (candidates.length > 1) {
+        return {
+          ok: false,
+          message: `stale snapshot: expected ${requestedSnapshotId}, current ${current} — ref=${ref} is no longer live and ${candidates.length} elements now match role=${old.role} name=${JSON.stringify(old.name)}; ambiguous, call ego_snapshot again`,
+        }
+      }
+      pending.push(`ref=${ref} no longer exists in the current snapshot`)
+    }
+    if (pending.length === 0) return { ok: true, message: '' }
+    return {
+      ok: false,
+      message: `stale snapshot: expected ${requestedSnapshotId}, current ${current} — ${pending.join('; ')}; call ego_snapshot again`,
+    }
+  }
+
+  /** Legacy direct setter kept for callers that only store text. */
+  set(key: string, text: string, id?: string): void {
+    const existing = this.entries.get(key)
+    const nextId = id ?? this.nextId()
+    if (existing !== undefined && existing.id === nextId) {
+      this.store(key, { ...existing, text })
+      return
+    }
+    const history = existing
+      ? [...existing.history, { id: existing.id, refs: existing.refs }].slice(-this.maxGenerations)
+      : []
+    this.store(key, { text, id: nextId, refs: [], history })
   }
 }
 

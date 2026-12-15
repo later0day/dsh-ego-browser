@@ -5877,8 +5877,101 @@ var FitIdleGuard = class {
 		}
 	}
 };
+// src/worker/auth-flush.ts
+/** Count the cookies Chrome reports without trusting a malformed payload. */
+function summarizeCookieJar(jar) {
+	const list = jar?.cookies;
+	const cookies = Array.isArray(list) ? list : [];
+	let persistent = 0;
+	for (const cookie of cookies) if (cookie?.session !== true) persistent += 1;
+	return {
+		total: cookies.length,
+		persistent
+	};
+}
+/**
+* Ask the browser to close itself, then wait until its socket closes.
+*
+* `Browser.close` may answer before the process exits, may never answer, or
+* may reject because the socket went away first — none of those is proof on
+* its own. The socket's `close` event is the signal that Chrome really went
+* away. A CDP *protocol* error (a response carrying an error code) is the one
+* case we can fail fast on: the browser is still up and did not accept the
+* request.
+*/
+function closeBrowserGracefully(browser, timeoutMs) {
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (outcome) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try {
+				browser.ws.removeEventListener("close", onClose);
+			} catch {}
+			resolve(outcome);
+		};
+		const onClose = () => finish({ ok: true });
+		const timer = setTimeout(() => {
+			finish({
+				ok: false,
+				error: `browser did not exit within ${timeoutMs}ms after Browser.close; cookies were not confirmed on disk`
+			});
+		}, timeoutMs);
+		timer.unref?.();
+		try {
+			browser.ws.addEventListener("close", onClose, { once: true });
+		} catch {
+			finish({
+				ok: false,
+				error: "cannot observe the browser connection while flushing"
+			});
+			return;
+		}
+		Promise.resolve().then(() => browser.cdp.call("Browser.close", {}, void 0, timeoutMs)).then(() => {}, (error) => {
+			const code = error?.code;
+			const message = String(error?.message || error);
+			if (typeof code === "number") finish({
+				ok: false,
+				error: `Browser.close failed: ${message}`
+			});
+		});
+	});
+}
+/**
+* Read the cookie jar, then gracefully close the browser so Chromium writes
+* it to the profile. `persistent` is the honest "flushed" count: session
+* cookies cannot survive a restart no matter how clean the exit is.
+*/
+async function flushAuthCookies(browser, options = {}) {
+	const callTimeoutMs = options.callTimeoutMs ?? 4e3;
+	const closeTimeoutMs = options.closeTimeoutMs ?? 5e3;
+	let summary;
+	try {
+		summary = summarizeCookieJar(await browser.cdp.call("Storage.getCookies", {}, void 0, callTimeoutMs));
+	} catch (error) {
+		return {
+			ok: false,
+			total: 0,
+			persistent: 0,
+			error: `could not read the cookie jar: ${String(error?.message || error)}`
+		};
+	}
+	const closed = await closeBrowserGracefully(browser, closeTimeoutMs);
+	if (!closed.ok) return {
+		ok: false,
+		...summary,
+		error: closed.error
+	};
+	return {
+		ok: true,
+		...summary
+	};
+}
 // src/worker/ego-cast-worker.ts
 const SENTINEL = "@@DSH_RESULT@@";
+/** Graceful Browser.close wait; the host tool's fetch timeout sits above this. */
+const FLUSH_CLOSE_TIMEOUT_MS = 5e3;
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || "/root";
 const IS_WIN = platform() === "win32";
 const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, "AppData", "Local") : process.env.XDG_STATE_HOME || join(HOME, ".local", "state");
@@ -6821,18 +6914,17 @@ async function main() {
 					ok: false,
 					error: "no live browser"
 				});
-				let total = 0;
-				try {
-					const jar = await active.cdp.call("Storage.getCookies", {});
-					total = Array.isArray(jar.cookies) ? jar.cookies.length : 0;
-				} catch {}
-				try {
-					await active.cdp.call("Storage.flushCookies");
-				} catch {}
+				const outcome = await flushAuthCookies(active, { closeTimeoutMs: FLUSH_CLOSE_TIMEOUT_MS });
+				if (!outcome.ok) return sendJson(res, 502, {
+					ok: false,
+					total: outcome.total,
+					flushed: 0,
+					error: outcome.error ?? "browser did not close gracefully"
+				});
 				return sendJson(res, 200, {
 					ok: true,
-					total,
-					flushed: total
+					total: outcome.total,
+					flushed: outcome.persistent
 				});
 			}
 			if (req.method === "GET" && url.pathname === "/api/stream") {
