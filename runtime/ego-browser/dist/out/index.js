@@ -581,6 +581,19 @@ function handleMessage(message) {
             pendingDialogs.delete(sessionId);
         }
     }
+    else if (data.method === "Page.frameNavigated") {
+        // #141: a main-frame navigation replaces the document, so every ref
+        // collected from the old one is dead — even when the URL is unchanged
+        // (a reload). Clear eagerly instead of waiting for the next snapshot,
+        // otherwise a click with an old ref could fall back to a role/name
+        // match on the NEW page. Same-document (hash/history) navigations do
+        // not emit frameNavigated and keep their refs.
+        const frame = data.params?.frame;
+        if (frame && !frame.parentId && typeof frame.url === "string") {
+            browserRefMap.clear();
+            browserRefDocumentUrl = frame.url || null;
+        }
+    }
     let deliveredToSubscriber = false;
     for (const subscriber of eventSubscribers) {
         if (subscriber.method !== data.method)
@@ -616,7 +629,10 @@ function handleMessage(message) {
     }
 }
 function browserSnapshotRefsToRefMap(refMap, refs = []) {
-    refMap.clear();
+    // #141: refs are CDP backendNodeIds — stable for the lifetime of the DOM
+    // node — so a new snapshot of the SAME document must not drop the earlier
+    // ones. snapshotRaw() clears the map when the document URL changes (or
+    // when the runtime cannot report a URL and the old behaviour is kept).
     for (const ref of refs) {
         if (!ref || typeof ref !== "object") {
             continue;
@@ -624,7 +640,7 @@ function browserSnapshotRefsToRefMap(refMap, refs = []) {
         if (ref.backendNodeId === undefined || ref.backendNodeId === null) {
             continue;
         }
-        refMap.add(String(ref.backendNodeId), ref.backendNodeId, ref.role, ref.name, undefined);
+        refMap.add(String(ref.backendNodeId), ref.backendNodeId, ref.role, ref.name, undefined, typeof ref.locator === "string" ? ref.locator : undefined);
     }
 }
 
@@ -1217,19 +1233,29 @@ async function waitForClosedTarget(targetId) {
 
 class RefMap {
     map;
-    constructor() {
+    constructor(maxEntries = 4096) {
         this.map = new Map();
+        this.maxEntries = maxEntries;
     }
-    add(refId, backendNodeId, role, name, nth = undefined) {
-        this.addWithFrame(refId, backendNodeId, role, name, nth, undefined);
+    add(refId, backendNodeId, role, name, nth = undefined, locator = undefined) {
+        this.addWithFrame(refId, backendNodeId, role, name, nth, undefined, locator);
     }
-    addWithFrame(refId, backendNodeId, role, name, nth = undefined, frameId = undefined) {
+    addWithFrame(refId, backendNodeId, role, name, nth = undefined, frameId = undefined, locator = undefined) {
+        // #141: bound the map's growth — it now survives snapshots of the same
+        // document, so a long-lived page would otherwise accumulate every
+        // backendNodeId it ever emitted. Oldest insertion is evicted first.
+        if (!this.map.has(refId) && this.map.size >= this.maxEntries) {
+            const oldest = this.map.keys().next();
+            if (!oldest.done)
+                this.map.delete(oldest.value);
+        }
         this.map.set(refId, {
             backendNodeId,
             role,
             name,
             nth,
             selector: undefined,
+            locator,
             frameId,
         });
     }
@@ -1648,7 +1674,7 @@ async function resolveElementCenter(cdp, sessionId, refMap, selectorOrRef, ifram
                 // The backend node can become stale after DOM updates; fall back to role/name lookup below.
             }
         }
-        const backendNodeId = await findBackendNodeIdByRoleName(cdp, sessionId, entry.role, entry.name, entry.nth, entry.frameId, iframeSessions);
+        const backendNodeId = await rebindBackendNodeIdByRoleName(cdp, sessionId, entry, refId, iframeSessions);
         const result = await send(cdp, "DOM.getBoxModel", { backendNodeId }, effectiveSessionId);
         return { ...boxModelCenter(result.model), sessionId: effectiveSessionId };
     }
@@ -1693,7 +1719,7 @@ async function resolveElementObjectId(cdp, sessionId, refMap, selectorOrRef, ifr
                 // The backend node can become stale after DOM updates; fall back to role/name lookup below.
             }
         }
-        const backendNodeId = await findBackendNodeIdByRoleName(cdp, sessionId, entry.role, entry.name, entry.nth, entry.frameId, iframeSessions);
+        const backendNodeId = await rebindBackendNodeIdByRoleName(cdp, sessionId, entry, refId, iframeSessions);
         const result = await send(cdp, "DOM.resolveNode", { backendNodeId, objectGroup: "ego-browser" }, effectiveSessionId);
         const objectId = result.object?.objectId;
         if (!objectId) {
@@ -1830,6 +1856,35 @@ async function findBackendNodeIdsByRoleName(cdp, sessionId, role, name, frameId 
         matches.push(backendNodeId);
     }
     return matches;
+}
+/**
+ * Re-bind a ref whose backendNodeId is dead (the DOM node was replaced or
+ * re-rendered) to a still-live element with the same role+name.
+ *
+ * #141: picking the first role/name match here used to silently send the
+ * action to a different element. A ref only stands for an element while the
+ * match is unique; with zero matches the target is gone, and with more than
+ * one the identity is ambiguous and the caller has to observe again. A ref
+ * that recorded an explicit `nth` (§ roll / repeated locator) keeps that
+ * selection rule.
+ */
+async function rebindBackendNodeIdByRoleName(cdp, sessionId, entry, refId, iframeSessions = new Map()) {
+    const matches = await findBackendNodeIdsByRoleName(cdp, sessionId, entry.role, entry.name, entry.frameId, iframeSessions);
+    if (entry.nth !== undefined) {
+        const nthIndex = entry.nth === "last" ? matches.length - 1 : entry.nth;
+        const picked = matches[nthIndex];
+        if (picked !== undefined) {
+            return picked;
+        }
+        throw new ElementResolutionError(`STALE_REF: ref=${refId} is no longer live and role=${entry.role} name=${entry.name} no longer matches the recorded position; call ego_snapshot and use the new ref`, "transient");
+    }
+    if (matches.length === 0) {
+        throw new ElementResolutionError(`STALE_REF: ref=${refId} is no longer live (no element now matches role=${entry.role} name=${entry.name}); call ego_snapshot and use the new ref`, "transient");
+    }
+    if (matches.length > 1) {
+        throw new ElementResolutionError(`STALE_REF: ref=${refId} is no longer live and ${matches.length} elements now match role=${entry.role} name=${entry.name}; ambiguous — call ego_snapshot and use the new ref`, "permanent");
+    }
+    return matches[0];
 }
 async function findUniqueBackendNodeIdByRoleName(cdp, sessionId, role, name) {
     const matches = await findBackendNodeIdsByRoleName(cdp, sessionId, role, name);
@@ -2207,6 +2262,8 @@ function send(cdp, method, params = {}, sessionId = undefined) {
 }
 
 const browserRefMap = new RefMap();
+// URL of the document browserRefMap's entries were collected from (#141).
+let browserRefDocumentUrl = null;
 let ensuring = false;
 let snapshotImpl = null;
 function registerSnapshotForRefRefresh(fn) {
@@ -2247,6 +2304,21 @@ async function snapshotRaw(options = {}) {
         // rejection through it so a swallowed snapshot hard stop collapses like every other
         // ego error instead of leaking repeated native text.
         throw buildEgoError(err, "snapshot");
+    }
+    // #141: keep earlier refs while the page stays on the same document. A
+    // different URL means a new document, whose backendNodeIds carry no
+    // identity with the old ones. A runtime that does not report a URL keeps
+    // the historical clear-per-snapshot behaviour (safe, just less ergonomic).
+    const nextUrl = typeof result.url === "string" && result.url !== "" ? result.url : null;
+    if (nextUrl === null) {
+        browserRefMap.clear();
+        browserRefDocumentUrl = null;
+    }
+    else {
+        if (browserRefDocumentUrl !== null && browserRefDocumentUrl !== nextUrl) {
+            browserRefMap.clear();
+        }
+        browserRefDocumentUrl = nextUrl;
     }
     browserSnapshotRefsToRefMap(browserRefMap, result.refs || []);
     return result;

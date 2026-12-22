@@ -2,7 +2,7 @@
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dsh-ego-browser",
   "name": "ego-browser",
-  "version": "0.15.3",
+  "version": "0.17.3",
   "manifestVersion": "0.15",
   "facets": {
     "host": {
@@ -65,7 +65,7 @@
               ],
               "label": "Tool profile",
               "kind": "select",
-              "hint": "Full registers all ego_* tools; Lite registers a compact core set to reduce context.",
+              "hint": "Full registers all ego_* tools; Lite registers a compact core set; Auto starts with 8 core tools and adds the rest on first use (~71% fewer tool-definition tokens while idle).",
               "options": [
                 {
                   "value": "full",
@@ -74,6 +74,10 @@
                 {
                   "value": "lite",
                   "label": "Lite"
+                },
+                {
+                  "value": "auto",
+                  "label": "Auto"
                 }
               ],
               "titles": {
@@ -82,7 +86,7 @@
               },
               "hintTitles": {
                 "en": "Full registers all ego_* tools; Lite registers a compact core set to reduce context.",
-                "zh": "Full 注册全部 ego_* 工具；Lite 只注册核心工具集，减少上下文占用。"
+                "zh": "Full 注册全部 ego_* 工具；Lite 只注册核心工具集；Auto 常驻 8 个核心工具、首次使用后自动补齐其余（空闲时工具定义 token 少约 71%）。"
               }
             },
             {
@@ -195,6 +199,22 @@
               "hintTitles": {
                 "en": "macOS only. Chrome 156+ can stop persisting cookies to disk; this makes Chrome use its mock Keychain so the jar flushes again. Weakens at-rest cookie encryption; requires a browser cold start.",
                 "zh": "仅 macOS。Chrome 156+ 可能不再把 cookie 写入磁盘；开启后改用 mock Keychain 恢复落盘。会降低静态加密强度；需浏览器冷启动。"
+              }
+            },
+            {
+              "path": [
+                "headless"
+              ],
+              "label": "Headless browser (no window, no Dock icon)",
+              "kind": "boolean",
+              "hint": "Run the agent browser without a window or Dock icon. Use \"Pop out window\" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.",
+              "titles": {
+                "en": "Headless browser (no window, no Dock icon)",
+                "zh": "无头浏览器（无窗口、无 Dock 图标）"
+              },
+              "hintTitles": {
+                "en": "Run the agent browser without a window or Dock icon. Use \"Pop out window\" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.",
+                "zh": "后台浏览器不显示窗口、不在 Dock 出现；需要接管时在观察窗点「弹出窗口」。下次浏览器冷启动生效。"
               }
             },
             {

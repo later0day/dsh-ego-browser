@@ -2,6 +2,145 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [0.17.3] - 2026-12-15 — 修复：登录 Cookie 真正落盘 + 快照 ref 跨快照保留（#139 / #141）
+
+### 修复
+- **`ego_auth_flush` 现在真的把 cookie 落盘（#139）**：旧实现调用了 CDP 里不存在的 `Storage.flushCookies`，还把异常吞掉后返回 `flushed: total`——工具报告成功，但浏览器被强杀或宿主崩溃时，上次周期提交之后的登录 cookie 仍会丢。Chromium 只在干净退出时提交 cookie jar，所以现在先 `Storage.getCookies` 统计 jar，再 `Browser.close` 优雅关闭 agent 浏览器，并等 DevTools socket 实际关闭后才返回 `ok:true`；下一次 `ego_*` 调用照常冷启动新浏览器（沿用现有 resident 冷启动恢复路径）。`total` 是 jar 中的 cookie 数，`flushed` 是其中持久（非 `session`）cookie 数；读 jar 失败或浏览器未在时限内退出时返回 `ok:false` 与真实错误，不再假成功。工具超时 10s → 20s，HTTP 等待 8s → 12s。外部运行时（无内置浏览器/worker）仍返回 `no live browser`，cookie 由它自己管理。
+- **快照 ref 不再每次快照全部失效（#141）**：`ref=N` 是 CDP `backendNodeId`，节点存活期间不变。runtime 的 `RefMap` 现在对同一文档的新快照做增量 upsert（上限 4096，满了淘汰最早插入的 ref；文档 URL 变化、main-frame 导航/重载或 runtime 不返回 URL 时清空）。插件侧 `SnapshotCache` 除当前文本外，还保留最近 24 个被取代代次的 ref 元数据（`backendNodeId` / role+name / 稳定 locator）：动作携带旧 `snapshotId` 时，只要目标 ref 仍在当前快照里就放行；已被重建的 ref 若能用稳定 locator（或退而求其次的唯一 role+name）唯一定位，`STALE_REF` 错误会直接给出新 ref（如 `ref=20 is now ref=59`），重试新 ref 即可；找不到或匹配到多个时报错并提示重新快照。旧 runtime 不返回 refs 时保持原有的严格拒绝行为。
+- **失效 ref 回退到 role+name 时不再猜第一个（#141）**：`DOM.getBoxModel` / `DOM.resolveNode` 命中失效 backendNodeId 后，回退匹配必须唯一；0 个或 >1 个都抛 `STALE_REF`（多个时带匹配数和 `ambiguous`），不会把点击/输入发给同名的另一个元素。运行时只在 `backendNodeId` 真正失效时才回退；仍存活且渲染中的节点不会走 role+name。
+- 工具描述 / `ego_help` / 操作规则同步：ref 是 `backendNodeId`，同一文档内节点存活时跨快照有效，文档导航或节点重建后失效；`snapshotId` 的宽松规则与错误里给新 ref 的约定写入 `snapshotIdParam`、`ego_snapshot`/`ego_click`/`ego_fill` 描述与 STALE_REF 提示。
+
+### 测试
+- 新增 `tests/auth-flush.test.ts`（8 例）：jar 统计（session vs 持久）、读 jar 后 `Browser.close` 且绝不调用 `Storage.flushCookies`、socket 在应答前关闭、先应答后关闭仍等 socket、超时不假成功、CDP 协议错误立即上报、读 jar 失败不关闭浏览器、监听器清理。
+- 新增 `tests/snapshot-refs.test.ts`（20 例）：旧 `snapshotId` + ref 仍在当前代次放行、diff 保持代次、重建节点按 locator 给出新 ref、无 locator 时唯一 role+name、歧义/消失拒绝、未知 id 保持旧错误、双目标动作逐个校验、代次历史有界、坏 refs 载荷与无 refs 的旧 runtime、`set()` 兼容、从 `selector`/`from`/`to` 提取 ref。
+- 新增 `tests/runtime-refmap.test.ts`（6 例，直接驱动 vendored harness + fake CDP）：同文档新快照后 ref 仍可解析、唯一 role+name 重绑到新 backendNodeId、两个同名匹配抛 `STALE_REF` 且不解析点击目标、零匹配抛错、URL 变化清空（`Unknown ref`）、4096 上限淘汰最早的 ref。
+- **真机验证**（真实 vendored runtime + 真实 Chrome headless，隔离的 LOCALAPPDATA/profile）：#139 设 `probe139=ok` 持久 cookie → 启动构建后的 `ego-cast-worker.mjs` → `POST /api/flush` 返回 `{ok:true,total:8,flushed:7}`（43ms）→ 浏览器 PID 已退出、旧 CDP 端口不可达、第二次 flush 返回 409 `no live browser` → 立即重新调用 `ego_*` 冷启动，`document.cookie` 仍含 `probe139=ok`。#141：同一文档两次 `snapshotRaw` 后旧 ref 点击成功（标题变为 `clicked:one`）；节点替换后旧 ref 唯一匹配新节点并点击成功（`clicked:new`）；删掉一个同名按钮再补一个后剩两个匹配，返回 `STALE_REF: ... 2 elements now match role=button name=计; ambiguous`，标题未变；导航到另一页后旧 ref 返回 `Unknown ref`，标题未变。
+
+## [0.17.2] - 2026-12-15 — 设置页分类抽屉 + 本机 DSH Web 自动登录（`ego_dsh_open`）
+
+### 新增
+- **设置页分类抽屉**（「设置 → Agent 浏览器」）：原来平铺的 20 多个选项收进 **6 个分类卡片**（浏览器 / 会话与工具 / 性能与回收 / 观察窗与画质 / 页面视口 / 登录与数据），点卡片从右侧滑出抽屉；Esc、遮罩、× 均可关闭；不改保存语义——仍是一份共享草稿，卡片显示「N 项未保存」，保存一次提交所有 staged 字段。
+- **补齐 8 个此前不在设置页出现的选项**：每会话独立任务空间、操作规则注入、TUI 自动打开面板、轨迹、记录输入原文、视口宽高、设备像素比（`sessionScopedSpaces` / `rulesPrompt` / `tuiAutoOpenPanel` / `trajectory` / `recordText` / `viewportWidth` / `viewportHeight` / `deviceScaleFactor`）。`/ego/api/set` 的白名单同步补齐，否则 HTTP 层会把它们悄悄丢掉；`deviceScaleFactor` 的 0.25 步长改用 `Number()` 解析（之前 `parseInt` 会吞掉小数）。`toolProfile` 的下拉也补上 `auto`。
+- **`ego_dsh_open`**：DSH 0.3 起 Web 界面要登录（启动令牌 / 设备配对），桌面窗口的内存私有凭据不进浏览器 Cookie。宿主插件通过官方 `webserver/entry-url` 事件（与「设置 → 远程连接」的登录链接同一个来源）取到带 token 的本机入口，让 ego 浏览器导航一次完成 DSH 自己的 token 交换，之后用普通会话 Cookie 访问。只对宿主公布的回环地址生效；token 不进工具返回值、失败信息或轨迹（结果与错误均擦除）。普通网站仍用 `ego_navigate`；`full` 档 38 个工具，`lite` 仍是 20 个。
+
+### 其他
+- 新增 `settingsDraftFromConfig()`（load 与保存成功共用一份归一化，`toolProfile: auto` 不再被压成 `full`）；`dirty` 状态新增 `changedKeys` 供分类卡片显示未保存计数；保存后的提示改显示「已保存」而不是「保存」。
+- 补齐 en/zh 字典：`offLabel` / `onLabel` / `savedHint` / `saveFailed`，以及新设置的标签与说明。
+- README：展示图换成观察窗里打开 DSH Web 的新截图（`docs/assets/panel-live-view.png`），加目录，更新工具数 35 → 38 与版本兼容信息，新增「设置页：分类抽屉」与「打开本机 DSH Web」两节。
+
+### 测试
+- 新增 `tests/dsh-web-open.test.ts`（13 例）：loopback 判定、登录入口匹配（同源同路径、唯一 token）、`webserver/entry-url` 事件收集、非回环拒绝、无入口/无服务失败、结果与失败信息的 token 擦除。
+- 新增 `tests/settings-groups.test.ts`（10 例）：31 个配置键恰好各属一个分组且都有字段定义、6 个分组的中英标题齐全、8 个补漏键存在、gateway 白名单与 schema 对齐、抽屉的 dialog / Escape / 遮罩 / dirty 计数 / reduced-motion 契约。
+- `tests/tool-profile-auto.test.ts` 的工具清单 37 → 38（lite 不变）。
+- 全量 **903 passed / 8 skipped**，两份 `tsc --noEmit` exit 0；`tests/external-runtime.test.ts` 的 bundled 探测用例补上 `readBrowserStateWithFallback` 的 mock（此前它读真实磁盘状态，全量并行跑时会被机器上的浏览器状态带偏，偶发失败）。
+- **真机验证**（DSH Desktop 0.3.0-rc.2，`127.0.0.1:56140`）：此前用 `ego_navigate` 打开是「连接到此 Host」登录页；`ego_dsh_open` 返回 `{ok:true}`、`page.url = "http://127.0.0.1:56140/"`、`title = "DeepSeek Harness"`，可直接看到并操作已登录的 DSH Web，返回体不含 token。设置页实测：6 张分类卡片、逐个打开共 31 个控件；改值 → 卡片显示「1 项未保存」→ 关闭重开草稿仍在 → 放弃后回到原值；Esc / 遮罩 / × 均能关闭抽屉。
+
+## [0.17.1] - 2026-12-12 — 外部运行时（官方 ego lite 桥）兼容修复
+
+0.16.0 起就可以用「`egoBin` 指向一个 Node 桥 + `residentExecutor: false`」接管官方 ego lite（#132 的配方），不需要新功能。但 0.17.0 为了修 #134 引入的两处假设只对内置运行时成立，把这条配方弄坏了；本版只修这两处，不引入新设置。
+
+### 修复
+- **`ego_tabs({action:"list"})` 在外接运行时下不再谎报「浏览器未运行」**：0.17.0 的只读探测读 `browser.json`，而外部运行时（桥接的官方 ego lite）根本没有这个文件，于是 `list` 直接返回 `running:false, tabs:[], spaces:[]` 且一次都没问过桥。现在只要 `egoBin` 不是内置 `ego-browser.mjs`，探测就改为向运行时发一条 `taskSpaces.list()` 探活（2s 缓存，避免渲染循环里每次调用都 spawn）。
+- **`ego_tabs({action:"list"})` 在外接运行时下会 pin 任务空间**：官方 SDK 的 `browser.listTabs()` 是空间级的，不选空间直接抛 `Task space not selected`——而 0.17.0 恰好去掉了 `list` 的空间 pin（那正是内置运行时里"只读也建空间/弹空窗口"的根源）。现在按运行时区分：内置仍只读不建空间，外部运行时 pin 当前会话的空间。
+- **运行时缺失的报错不再被当成「找不到元素」**：桥接 ego lite 时若 CLI 路径不对或应用没开，报错里含 "not found"，0.17.0 会把它归类成 `LOCATOR_NOT_FOUND` 并提示「重新 ego_snapshot 取 ref」。现在提到 ego lite / `ego-browser.exe` 且伴随 not found / not running / not set / ENOENT 的失败归 `BROWSER_DOWN`（`retry: retry`），提示指向 CLI 路径与应用状态；真正的元素缺失仍是 `LOCATOR_NOT_FOUND`。
+
+### 测试
+- 全量 **880 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
+- 新增 `tests/external-runtime.test.ts`（10 例：`isExternalRuntime` 的路径归一化、`list` 的 pin 开关、探活走桥而非 `browser.json`、探活成功后才列 tab、缓存命中、内置路径不受影响）；`tests/errors.test.ts` +2 例（ego lite 缺失 → `BROWSER_DOWN`；真正的元素缺失仍 `LOCATOR_NOT_FOUND`）。
+- **真机验证**（ego lite 0.6.5.30 正在运行，用一份用户态桥脚本、不依赖任何随包产物）：37 个工具逐个跑，**33/37 返回 ok**，单次 250–450ms；`ego_tabs` 从 0.17.0 的 `running:false` 恢复为真实列表。
+
+### 已知限制（外部运行时，实测 ego lite 0.6.5.30）
+- `ego_screenshot` 要求 ego lite 窗口可见：被遮住时 SDK 的 `Page.captureScreenshot` 挂到 15s 超时；切到前台后 0.4s 成功并产出正常 PNG。
+- `ego_wait_for_response` 观察不到应用流量，页面确实发过请求也一直等到 10s 超时（改用 `ego_wait_for_selector` / `ego_verify`）。
+- `ego_cdp` 只覆盖应用总线接通的域：`Page.*` / `DOM.*` / `Network.*` 可用，`Browser.*` / `Target.*` 报 `… wasn't found`。
+- 观察窗无画面（采集链路盯的是内置浏览器）；`ego_auth_flush` 返回 `no live browser`（Cookie 由应用自己管）。
+
+### 致谢
+接管方案的可行性、桥接思路与四个缺口的清点来自 #132 @Unicuex。
+
+## [0.17.0] - 2026-12-12 — 图标元信息回归、只读 list 不再拉起浏览器、设置页入口、0.3 兼容声明
+
+### 修复
+- **插件图标不再被判成非法元信息**（#126 / #127 / #130 / #136）：0.16.0 把 `icon` 内联成 `data:image/png;base64,…`，而宿主 `iconOf()` 只接受**包内相对路径**（绝对路径和任何 `xxx:` scheme 一律拒绝），于是每次读元信息都多一行红色的「包元信息错误」，图标也不显示。现在恢复为 `./assets/icon.png`（85,616 B，256×256；`assets/` 本来就在 `files` 白名单里）。顺带纠正 0.16.0 的理由：那条"DS Bot 插件卡片只认 data URI"不成立——DS Bot 的卡片图标来自它自己的图标表/内联组件，右侧栏标签图标是 `ui/dsbot.mjs` 里的内联 SVG，这个字段从未参与。
+- **`ego_tabs({action:"list"})` 不再拉起有头浏览器、不再留下 `about:blank` 空窗口**（#134）：`createEgoShim()` 无条件 `ensureBrowser()`，任何 `ego_*` 调用都会启动 Chromium；`tabsScript()` 又把 `taskSpaces.useOrCreate()` 放在脚本最前面，于是连只读的 list 都会建任务空间并激活一个空白标签。现在 list 在执行前先探测 `browser.json`（含 DevToolsActivePort 兜底），浏览器没运行就直接返回 `{ ok: true, running: false, tabs: [], spaces: [] }`——不 spawn 运行时、不建空间、不出窗口；浏览器在运行时就正常列出，且 list 的脚本本身也不再 pin 空间。`switch` / `open` / `close` 仍可懒启动。
+- **注入的操作规则与真实行为对齐**（#126）：规则 1 不再要求"动作前先 ego_snapshot"（已知 selector 可直接 click/fill，全量快照是大页面上最贵的调用）；规则 3 明确 `ego_navigate` 的 `TIMEOUT / actionSent:true` 是"等待被 15s 上限截断、页面通常已加载"，应改用 `wait:false` 或先 `ego_page_info` 确认，不要原样重试。`ego_status` 里的三行摘要同步。
+- **脚本类错误有自己的分类**（#128）：`ego_js` / `ego_cdp` 的语法错误与页面侧 `TypeError` / `ReferenceError` 归入新的 `SCRIPT_ERROR`，`actionSent:false`、`retry:never`；此前它们落到兜底的 `UNKNOWN` 并报 `actionSent:true`（误报"动作可能已送达"），诱使调用方"先观察再重试同一表达式"。
+
+### 新增
+- **设置页多了「Agent 浏览器」一栏**（#135）：配置此前只在「插件 › dsh-ego-browser › ego-browser 行 › 配置」（DSH ≥ 0.1.7）或老式折叠卡片（≤ 0.1.6）里，用户直觉上是去「设置」找。现在同时注册到设置页的 `settings.section`（id `ego-browser`、order 40、中英导航标题、同款导航行图标），点进去就是展开的完整表单。宿主没声明该槽时静默跳过，另外两处入口键值不变。
+- **顶层 `engines.dsh`**（#133）：宿主读插件自己的 `engines.dsh` 优先，该键一旦存在就**忽略** `peerDependencies`。现在显式写 `>=0.1.2-rc.1` 并与老的 `dsh.engines` 块保持一致。范围故意不设上界：本插件用到的宿主能力（`systemPrompt.section`、`agents.turnBoundaryOf`、可选 slot）全部探测后降级，硬上界带不来安全性，只会在宿主升版当天把所有用户挡成 `incompatible`、等我们发版放行。
+
+### 兼容
+- **DSH 0.3.0-alpha.1**：交付卡片改优先读 `ctx.agents.turnBoundaryOf(session)?.lastTurn`，`sessionProjections.stateOf` 降为旧宿主回退——前者在 0.3 里已 deprecated（每个 key 一条 warning）且对 stopped unit 仍会抛，后者是同一个 host-only 投影的域服务入口，0.2.x 起就有。开发树仍编译在 0.2.2-rc.5 的类型上（运行行为不随宿主类型漂移）。
+- 已在 DSH 桌面端 `0.2.2-rc.5`、DS Bot `0.4.8`（同为 app-boot 0.2.2-rc.5）上跑通；README 兼容矩阵已同步。
+
+### 测试
+- 全量 **868 passed / 8 skipped**；两份 `tsc --noEmit` 均为 exit 0。
+- 新增 `tests/plugin-icon.test.ts`（把宿主 `iconOf()` 的契约编码进 CI：相对路径、不出包、svg/png/jpeg/webp、≤ 256 KiB、regular file）、`tests/plugin-compat.test.ts`（`engines.dsh` 覆盖测试过的版本、不排除未来 0.4、与老块一致；不引入 semver 依赖）、`tests/tabs-read-only.test.ts`（停止时零 spawn / 运行时只读脚本 / 其它 action 保留空间 pin / 描述文案）、`tests/settings-section.test.ts`（注册选项、只在 `slots.inject` 内注册、两处既有入口不变、中英标签、无 face 时降级）、`tests/deliverables.test.ts` 增 4 例（agents 优先且不碰 `stateOf`、两处回退、读到空）。
+- **构建产物级验证**（不是只跑 src）：
+  - 用宿主 `iconOf()` 的等价实现检查 `npm pack` 出来的 tarball（5 项全 PASS）；
+  - `lib/index.js` 挂进伪 `ctx` 调 `apply()` 后走真实工具执行路径：浏览器未运行时 `ego_tabs list` 返回 `{ok:true, running:false, tabs:[], spaces:[]}` 且 `subprocess.spawn` 零调用；浏览器在运行时的生成脚本不含 `useOrCreate`；`open` 仍保留空间 pin（8/8）；
+  - `lib/client.js` 经宿主的 `window.__ModuleLoader__.factory(require)` 加载、`apply(ctx)` 跑通并注册出 `settings.section`（id / order / label / icon / inject face 全部断言），且用宿主给的 props 渲染该分区不抛错、无 face 时降级成提示（12/12）。
+
+### 已知问题
+- 设置页分区的**真实渲染**没有在活宿主里点开确认（本会话跑在 DSH 宿主进程内，无法重启验证）：验证到的是"构建产物能加载、注册选项正确、用宿主契约 props 渲染不抛错、缺 face 时降级"。分区正文对缺 props 做了降级，最坏情况是显示一行提示而不是空白崩溃。
+- **DS Bot 的设置页看不到这一栏**：DS Bot 不加载 `dsh.client` 模块（#120 的老问题），它的设置页只认 `dsBot.ui` 入口。要把配置也放进 DS Bot 设置页，需要在 `ui/dsbot.mjs` 里另做一份（后续再说）。
+- `ego_tabs list` 的"不拉起浏览器"依赖 `browser.json` 里的 pid 存活判断：pid 被复用（文件指向的进程恰好活着但浏览器已死）时会走正常路径，与改动前行为相同，属保守回退。
+- `SCRIPT_ERROR` 只覆盖脚本层（语法/运行时抛错）；页面侧超时、网络错误仍按原分类。
+
+### 致谢
+- 图标回归：#126 @NimoXie15、#127 @gpeng0902 与 @zuoxiaojun（宿主校验契约与 <= 256 KiB / realpath 边界）、#130 @yqk135139、#136 @Chsw-CC；PR #129 @loveniok-star 带来了回归测试，PR #137 @Chsw-CC 是同一处一行修复。
+- `SCRIPT_ERROR` 分类与大小写/正则顺序的坑：PR #128 @edisonzerolam。
+- `ego_tabs list` 的完整现场证据（`shim.mjs` / `task-spaces.mjs` / 工具描述三处线索、`browser.json` 与命令行快照）：#134 @NewBeeJack。
+- 设置页入口的诉求：#135 @baimablog。
+- DSH 0.3.0 适配分析（`engines.dsh` 优先级、`stateOf` → `turnBoundaryOf`、46 个迁移标识符全量扫描）：PR #133 @HuanLinOTO；本版采纳了前两项，依赖升级与 client inject 清理留到 0.3.0 出 alpha 后再做。
+
+## [0.16.0] - 2026-12-09 — 观察窗多页卡片、按需工具注入、无头模式
+
+### 新增
+- **DS Bot 桌面端（0.4.x）现在有观察窗**（#120）：DS Bot 的自绘前端不加载 DSH Web 客户端模块，所以此前只显示引擎插件卡片、侧栏空白。新增 `dsBot.ui` 入口（`ui/dsbot.mjs`，ESM、`apply(ctx)`）把观察窗挂到 `sidebar.right.pane.tab`：页面列表 + 实时画面（SSE `/api/ego/stream`）+ 打开网址 + 二次确认释放浏览器，空态与错误态都会显式说明原因。**打开方式**：右侧工作区面板的「+（新标签页）」菜单里选「Agent 浏览器」；每次重启应用后需要重新点开一次（宿主不持久化插件标签，这是 DS Bot 自身行为）。
+- ~~**插件图标改为内联 data URI**：DS Bot 的插件卡片只接受 `data:image/(svg+xml|png|webp);base64,` 形式的图标，原先的文件路径会被判非法并回退成默认地球图标。~~ **勘误（0.17.0 已回退）**：这条理由不成立——DS Bot 的卡片图标由它自己的图标表/内联组件渲染，右侧栏标签图标是 `ui/dsbot.mjs` 的内联 SVG，`package.json` 的 `icon` 从未参与；而 DSH 的 `iconOf()` 拒绝任何 URI scheme，导致每次读元信息都报「包元信息错误」。见 0.17.0「修复」与 #126 / #127 / #130 / #136。
+- **观察窗改成统一的页面卡片列表**（#117，社区提案 @Vocllum）：每个页面一张带工具栏的卡片（后退 / 前进 / 刷新 / 地址栏 / 纵向填充 / 关闭，动作只作用于该页），另有「全部页面」缩略图总览；其他会话的页面只读展示；人机验证按页提示。
+- **`toolProfile: auto`**（#119）：只常驻 8 个核心工具（status / help / doctor / navigate / snapshot / click / fill / screenshot），其余 29 个在本会话首次调用任意 `ego_*`（或挂载时检测到浏览器已在运行）后自动启用并保持。纯闲聊场景的工具定义从 37 个（约 9.3k tokens）降到 8 个（约 2.7k），省约 71%；默认仍是 `full`。
+- **headless 设置**：后台浏览器不显示窗口、macOS 不在 Dock 出现；需要接管时点观察窗的「弹出窗口」。
+- **手动释放浏览器**（`POST /api/ego/release`）：与空闲回收同一条停止路径，未运行返回 `{ok:true, stopped:false}`。
+- **按会话新建页面**：`POST /api/ego/open-window` 可带 `sessionId`，新页面落在该会话自己的任务空间而不是共享空间。
+
+### 修复
+- **「无人使用就解除适配」的兜底现在会真的触发**：此前 worker 对 `/api/health` 也刷新 `lastConsumerAt`，而 host 每次 `ego_*` 调用前都会探测健康检查，导致面板消失后页面被永久锁在侧栏宽度；现在只有面板路径（stream / spaces / watch lease / viewport）算「有人在看」。
+- **静止页补拍恢复宽度上限**：去掉 clip 后补拍帧不再受 `cdpMaxWidth` 约束，已适配页面会产出 2–3 倍宽度的帧；现在超宽时在同一 `runExclusive` 队列内按 `maxWidth` 裁剪（与 `/api/snapshot` 既有做法一致），并补偿拟合会话的 dsf。
+- **缩略图不再「逐出即重抓」**：页面数超过预算时，旧实现会永久循环抓图（每个都是 worker 的真实截图）；现在记住已抓取过的 key，逐出只释放位图。
+- **浏览器消失后面板会清空**：此前 `_renderEmpty` 只在列表已空时才清，浏览器被回收/关闭后面板继续显示死页面；现在失败响应会清空并展示宿主给出的原因。
+- 另修：登录导入轮询不随面板卸载取消、`closeTab` 忽略失败、`/api/ego/thumb` 404 无限重试、视图切换导致全部缩略图重抓，以及两处死代码。
+- 本版同时包含 0.15.4 的三项修复（macOS 孤儿 Chrome #125、`browser.json` 缺失导致面板空白 #123、`ego_space_open` 把模型赶进共享 `default` 空间 #124）。
+
+### 测试
+- 全量 **838 passed / 8 skipped**；本轮新增约 100 个测试（多页面板、viewport-fit、缩略图预算与去重、桌面端发现回退、darwin 进程清理、`--stop` 三态文案、`auto` 工具档位）。
+
+
+### 已知问题
+- **观察窗补拍分辨率**：拟合（纵向填充）页面在 `deviceScaleFactor > 1` 时，静止页补拍仍按 CSS 像素宽度出图（已按 `maxWidth` 裁剪），但 agent 自身 `ego_screenshot`（独立进程、带 clip）与补拍在几十毫秒内重叠时，仍可能让页面短暂停在临时视口尺寸；`ViewportFitRegistry.repair` 会事后纠正，重新 apply/clear 也能恢复。根治需要在 worker 内自行缩放 PNG。
+- **面板没有 DOM 级测试**：观察窗的 4 个已修缺陷都用源码断言或纯函数测试钉住，真实渲染（布局、交互）仍需人工确认。
+- **`toolProfile: auto` 的首个请求**：若挂载时浏览器尚未运行，模型第一次只会看到 8 个核心工具，调用任意核心工具后补齐其余；这是该档位的固有代价，`full` 不受影响。
+
+### 致谢
+观察窗方案与可运行分支来自 @Vocllum（#117）；#123 的根因证据来自 @NimoXie15；#125 的进程枚举与锁语义分析来自 @yuxuan-fan。
+## [0.15.4] - 2026-12-08 — macOS 孤儿浏览器、面板空白与多会话共享空间
+
+### 修复
+- **macOS 孤儿 Chrome 堆积、profile 被锁死**（#125）：`ownsOurProfile()` / `reapOrphanedBrowsers()` 只读 `/proc`，macOS 没有 procfs，于是归属判断恒为 `false`——`clearProfileLock()` 既不杀进程又删掉 `SingletonLock`，之后再也找不到那个浏览器，每次启动再叠一个实例，最终多个 Chrome 抢同一个 `Default/Web Data`。现在 darwin 改用 `/usr/bin/pgrep -lf .` 枚举（回退 `/bin/ps -axww -o pid=,command=`，3 秒硬超时，`COLUMNS=4096` 防截断），按 `--user-data-dir=` 的**参数边界**精确匹配，跳过 `--type=` 子进程，SIGTERM→等待→SIGKILL→再等待；SIGKILL 仍是幸存者的，**保留锁文件**并报告失败，不再制造"无主 profile"。
+- **杀不掉浏览器时不再删除状态文件**（#123、#125）：`stopBrowser()` 过去无条件 `rm browser.json`，即使浏览器还活着——而那个文件是唯一能再找到它的句柄。现在只有在确认停止（或本就没有浏览器）后才删除状态文件与清理 profile 锁，`ESRCH` 视为已停止。
+- **`--stop` 的输出不再误导**（#125）：`stopBrowser()` 返回 `false` 现在有两种含义（本来没运行 / 运行了但没退出）。`--stop` 改为在停止后用 `browserStatus()` 区分三态，浏览器幸存时明确说"没有退出、状态文件已保留"，而不是声称"profile lock cleared"。
+- **`browser.json` 缺失时观察窗永久空白**（#123）：worker 与 host 共用新的 `src/worker/browser-endpoint.ts`，发现顺序为 `EGO_LINUX_CDP_URL` → 有效的 `browser.json` → `<profile>/DevToolsActivePort`。回退端点必须通过 `/json/version` 探测**且**探测返回的浏览器 id 与文件记录一致才会被采用（陈旧文件、端口被别的 Chrome 复用都会被拒）。全程只读：不伪造 pid、不写状态文件。`/api/ego/health` 新增 `browserStateSource`，`/api/ego/spaces` 与 TUI 面板的空态判断同步换成带兜底的读取。
+- **多会话被赶进同一个共享任务空间**（#124）：`ego_space_open` 的工具描述停留在会话级空间之前，要求模型 "ALWAYS use or reuse the single 'default' space"，而默认配置下每个会话本应使用自己的 `dsh-agent-<sid8>`——模型照做就会落到所有会话共享的 `default`。现在描述按 `isolateSpaces` / `sessionScopedSpaces` 三态生成，默认配置下明确要求不要传 `'default'`，并指向 `ego_tabs` 报告的会话自己的空间名。
+
+### 测试
+- 新增 `tests/chrome-darwin.test.ts`（15 例：精确匹配 vs 前缀目录、`--type=` 子进程、SIGTERM→SIGKILL、幸存者保留锁、进程表不可读时不猜）、`tests/browser-endpoint.test.ts`（21 例：解析/陈旧端口/发现顺序/`EGO_LINUX_PROFILE`/host 兜底/`/api/ego/spaces` 空态）、`tests/space-open-description.test.ts`（4 例，真实 `apply()` 注册后断言三态描述）、`tests/stop-message.test.ts`（5 例）。
+- 全量 **536 passed / 8 skipped**；typecheck/build 通过，`lib/`、`bin/` 已重建。
+
+### 致谢
+#123 的根因证据与绕行步骤来自 @NimoXie15，#125 的进程枚举与锁语义分析来自 @yuxuan-fan。
+
 ## [0.15.3] - 2026-11-27 — DSH Desktop 0.2.3+ 侧栏鉴权修复
 
 ### 修复

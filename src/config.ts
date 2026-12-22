@@ -23,7 +23,7 @@ const prefs = {
   tuiAutoOpenPanel: z.boolean().description('Open the TUI Agent Browser panel on the first ego_* call. Default off; activity still appears in the badge and status.'),
   isolateSpaces: z.boolean().description('Space isolation: false = persistent profile (keep logins across restarts); true = isolated sandbox.'),
   sessionScopedSpaces: z.boolean().description('Give each DSH session its own task space (dsh-agent-<session>) so concurrent sessions and subagents do not share tabs or steal each other\'s active tab. Off = one shared space.'),
-  toolProfile: z.union(['full', 'lite']).description('Tool surface: full registers all ego_* tools; lite registers a compact core set to reduce context. Missing/disallowed tools can still be reached with ego_script.'),
+  toolProfile: z.union(['full', 'lite', 'auto']).description('Tool surface: full registers all ego_* tools; lite registers a compact core set to reduce context; auto keeps a small 8-tool core until the session first touches the browser, then enables the rest for the session.'),
   idleTimeoutMin: z.number().min(0).max(1440).step(1).description('Auto-stop the backing browser after N minutes without an ego_* call (0 = off). Relaunches on demand at the next call.'),
   disableFrameRelay: z.boolean().description('Disable the live frame relay (watch panel): no ego-cast worker, no screencast capture and no /api/ego stream routes. ego_* tools keep working.'),
   residentExecutor: z.boolean().description('Reuse one resident `ego-browser --serve` process across ego_* calls: the first call pays startup, later calls skip it (~16ms). Off = spawn per call. A dead resident falls back to a fresh spawn automatically.'),
@@ -38,6 +38,10 @@ const prefs = {
   // flushes (observed ~60s later, not immediately). Opt-in: it weakens at-rest
   // cookie encryption. The vendored runtime only appends the flag on darwin.
   useMockKeychain: z.boolean().description('macOS only: launch Chrome with --use-mock-keychain so cookies persist to disk (fixes an empty Default/Cookies jar on Chrome 156+/macOS 27, issue #93). Weakens at-rest cookie encryption; requires a browser cold start.'),
+  // macOS shows a Dock icon (and can steal focus) for every headed Chrome the agent
+  // starts. Headless has neither; the panel's "Pop out window" takes the browser over
+  // visually whenever the user wants to see or drive it.
+  headless: z.boolean().description('Run the agent browser headless: no window and no Dock icon. Use "Pop out window" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.'),
   captureBackend: backend.description('Capture backend: auto, cdp, or ffmpeg.'),
   streamProfile: profile.description('Capture quality profile.'),
   cdpFps: z.number().min(5).max(30).step(1).description('CDP preview FPS.'),
@@ -304,12 +308,13 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     // stays off, so Windows/Linux and macOS setups that already persist cookies
     // keep their stronger at-rest encryption).
     useMockKeychain: typeof config.useMockKeychain === 'boolean' ? config.useMockKeychain : config.useMockKeychain === 'true' || config.useMockKeychain === '1' || config.useMockKeychain === 1,
+    headless: typeof config.headless === 'boolean' ? config.headless : config.headless === 'true' || config.headless === '1' || config.headless === 1,
     // Default true: two sessions silently sharing one space was the root of
     // cross-session tab theft. Explicit opt-out keeps the old shared space.
     sessionScopedSpaces: typeof config.sessionScopedSpaces === 'boolean'
       ? config.sessionScopedSpaces
       : !(config.sessionScopedSpaces === 'false' || config.sessionScopedSpaces === '0' || config.sessionScopedSpaces === 0),
-    toolProfile: config.toolProfile === 'lite' ? 'lite' : 'full',
+    toolProfile: config.toolProfile === 'auto' ? 'auto' : config.toolProfile === 'lite' ? 'lite' : 'full',
     idleTimeoutMin: finiteIn(config.idleTimeoutMin, 0, 1440) ? config.idleTimeoutMin : 0,
     // Default false (= frame relay ON, unchanged behavior); the switch is opt-in.
     disableFrameRelay: typeof config.disableFrameRelay === 'boolean' ? config.disableFrameRelay : config.disableFrameRelay === 'true' || config.disableFrameRelay === '1' || config.disableFrameRelay === 1,

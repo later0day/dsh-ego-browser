@@ -41,6 +41,8 @@
 | `runtime/ego-linux/src/tabs.mjs` | `listTabs()` 的无 browserContextId 分支同时接受 `openerId` 在 `scope.targetIds` 中的页面 | issue #104：`target=_blank` / `window.open()` 打开的标签不经过 `createTab()`，原逻辑永远列不出、也切不过去 |
 | `runtime/ego-browser/dist/out/index.js` | `Page.javascriptDialogOpening` 事件立即 `Page.handleJavaScriptDialog({accept:false})` 兜底 | issue #104：原生 alert/confirm 只记账不作答会阻塞 renderer，后续 `Runtime.evaluate` / `Input.dispatchMouseEvent` 全部超时；默认 dismiss 是安全行为，调用方仍可自行替换 `window.confirm` |
 | `runtime/ego-linux/src/chrome.mjs` | `neutralizeZoom()` 冷启动前同时写 `credentials_enable_service=false` / `profile.password_manager_enabled=false`；`EGO_LINUX_DISABLE_PASSWORD_MANAGER=0` 可恢复 | 保存密码气泡是 Chrome 原生 UI，CDP/ego_dialog 无法关闭，弹出期间页面/screencast 可能冻结；agent 专用 profile 默认关闭密码管理器，cookie/登录态不受影响 |
+| `runtime/ego-browser/dist/out/index.js`（`RefMap` / `browserSnapshotRefsToRefMap` / `snapshotRaw` / `resolveElementCenter` / `resolveElementObjectId` / `rebindBackendNodeIdByRoleName` / `Page.frameNavigated`） | ① `browserSnapshotRefsToRefMap` 不再每次快照 `clear()`：同一文档的新快照只 upsert，refs 按 backendNodeId 保留；`snapshotRaw` 仅在文档 URL 变化（或 runtime 不返回 URL）时清空；main-frame `Page.frameNavigated` 立即清空（重新加载同一 URL 也换文档，同文档 hash/history 导航不清）。② `RefMap` 上限 4096，满了先淘汰最早插入的 ref；条目多带 `locator`。③ 死掉/失效的 backendNodeId 走 role+name 回退时，**必须唯一匹配**：0 个或 >1 个都抛 `STALE_REF`（>1 带 "ambiguous" 与匹配数），不再默默取第一个；带 `nth` 的条目保持原位置选择规则 | issue #141：每次快照都清空 RefMap 让旧 ref 在节点没变时也失效；死 ref 按 role+name 回退时取第一个会把动作发给同名元素（歧义误点） |
+| `runtime/ego-linux/src/snapshot.mjs` | `snapshot()` 返回的 refs 条目增加 `locator`（该元素的稳定 `loc=` 值），结果增加 `url`（当前文档 URL） | issue #141：harness 需要文档 URL 判断"同文档新快照"还是"换文档"，并保留每个 ref 的稳定定位器用于插件侧把旧 ref 映射到新 ref（runtime 回退仍只按 role+name 唯一匹配） |
 | （其余 runtime 文件）| 与 vendoring 时一致 | 无后续本地改动 |
 
 ## 说明

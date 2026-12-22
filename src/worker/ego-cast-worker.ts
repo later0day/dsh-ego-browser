@@ -9,17 +9,30 @@ import { WebSocket } from 'ws'
 import { CdpClient } from './cdp-client.ts'
 import { TargetSessions, CdpCaptureBackend } from './capture-cdp.ts'
 import { CaptureManager } from './capture-manager.ts'
-import { captureSnapshot } from './snapshot.ts'
+import { captureSnapshot, routeSnapshotSessions } from './snapshot.ts'
+import { createSettler } from './settle.ts'
 import { FfmpegCaptureBackend } from './capture-ffmpeg.ts'
 import { computeWindowBounds, widthWithDelta, clampViewportSize } from './window-size.ts'
+import { ViewportFitRegistry, TargetNotFoundError, PAGE_VIEWPORT_EXPRESSION, parsePageViewport, type PageViewport } from './viewport-fit.ts'
+import { createTaskSpaceReader, tagTargets } from '../task-spaces-file.ts'
+import { resolveBrowserEndpoint, resolveEgoProfileDir, type BrowserEndpoint, type BrowserStateSource } from './browser-endpoint.ts'
+import { FitIdleGuard, fitIdleClearMs, isPanelConsumerRequest } from './fit-idle.ts'
+import { flushAuthCookies } from './auth-flush.ts'
 
 const SENTINEL = '@@DSH_RESULT@@'
+/** Graceful Browser.close wait; the host tool's fetch timeout sits above this. */
+const FLUSH_CLOSE_TIMEOUT_MS = 5000
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || '/root'
 const IS_WIN = platform() === 'win32'
 const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, 'AppData', 'Local') : process.env.XDG_STATE_HOME || join(HOME, '.local', 'state')
 const STATE_DIR = process.env.EGO_LINUX_STATE_DIR || join(STATE_HOME, 'ego-lite-linux')
 const BROWSER_STATE_FILE = join(STATE_DIR, 'browser.json')
+// The runtime's profile (paths.mjs PROFILE_DIR): its DevToolsActivePort is the
+// fallback when browser.json is gone while Chrome still runs (#123).
+const PROFILE_DIR = resolveEgoProfileDir()
 const CAST_STATE_FILE = join(STATE_DIR, 'ego-cast.json')
+// Which task space each page belongs to (read-only, re-parsed only when the file changes).
+const readTaskSpaces = createTaskSpaceReader(STATE_DIR)
 
 interface CastConfig {
   captureBackend: string
@@ -75,9 +88,12 @@ interface CachedFrame {
 interface ActiveBrowser {
   wsUrl: string
   port: number | null
+  source: BrowserStateSource
   ws: WebSocket
   cdp: CdpClient
   sessions: TargetSessions
+  /** Panel "fit to sidebar" overrides; bound to this connection, so a reconnect starts empty. */
+  viewportFit: ViewportFitRegistry
   pid?: number
 }
 interface JpegFrame {
@@ -226,8 +242,11 @@ const manager = new CaptureManager({
   onStatus: publishStatus,
   backendFactories: {
     cdp: ({ onStatus }) => {
-      if (!active) throw new Error('no live browser')
-      return new CdpCaptureBackend({ cdp: active.cdp, sessions: active.sessions, getConfig: () => castConfig, onStatus, onJpegFrame: publishJpeg })
+      const browser = active
+      if (!browser) throw new Error('no live browser')
+      // The idle-page picture queues with thumbnails and fit apply/clear of the same page (see runExclusive).
+      // The holder (fit session + scale factor) is passed through so a picture that must clip can run on it.
+      return new CdpCaptureBackend({ cdp: browser.cdp, sessions: browser.sessions, getConfig: () => castConfig, onStatus, onJpegFrame: publishJpeg, runExclusive: (targetId, task) => browser.viewportFit.exclusive(targetId, (holder) => task(holder)), judgeFrame: (targetId, size) => browser.viewportFit.checkPicture(targetId, size) })
     },
     ffmpeg: ({ generation, onStatus }) => {
       if (!active) throw new Error('no live browser')
@@ -244,48 +263,15 @@ const watchLeaseKeepAlive = setInterval(() => {
 watchLeaseKeepAlive.unref?.()
 
 
-async function readBrowserState(): Promise<{ port?: number } | null> {
-  try { return JSON.parse(await import('node:fs/promises').then((fs) => fs.readFile(BROWSER_STATE_FILE, 'utf8'))) as { port?: number } }
-  catch { return null }
-}
-
 /**
- * Fetch the browser-level webSocketDebuggerUrl from a DevTools HTTP endpoint
- * (`/json/version`). Returns null if unreachable or malformed.
+ * EGO_LINUX_CDP_URL, then browser.json, then the profile's DevToolsActivePort.
+ * browser.json alone is not a reliable record: it can be gone while Chrome
+ * lives, which left `active` null and the panel blank forever (#123). The
+ * fallback is read-only: the worker never writes browser.json and never
+ * invents a pid for it, since `--stop` kills whatever pid that file names.
  */
-async function fetchBrowserWsUrl(base: string): Promise<string | null> {
-  try {
-    const response = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(1500) })
-    const wsUrl = response.ok ? (await response.json() as { webSocketDebuggerUrl?: string }).webSocketDebuggerUrl : null
-    return wsUrl || null
-  } catch { return null }
-}
-
-/**
- * Resolve the CDP endpoint the cast worker should attach to.
- *
- * EGO_LINUX_CDP_URL (set panel-side by cast-server from EGO_CAST_CDP_URL) may be:
- *   - a literal `ws://` / `wss://` browser endpoint — used verbatim; OR
- *   - an `http(s)://host:port` base, or a bare `host:port` — in which case we
- *     resolve the LIVE browser wsUrl from `/json/version` on every attempt.
- *
- * The http/base form is preferred for long-lived external browsers (e.g. a
- * cloak container) because the browser-level GUID in the ws path rotates on
- * every browser restart; re-resolving each connect attempt keeps the panel
- * auto-recovering without a host restart.
- */
-async function resolveBrowser(): Promise<{ wsUrl: string; port: number | null } | null> {
-  const configured = process.env.EGO_LINUX_CDP_URL
-  if (configured) {
-    if (/^wss?:\/\//i.test(configured)) return { wsUrl: configured, port: null }
-    const base = /^https?:\/\//i.test(configured) ? configured.replace(/\/+$/, '') : `http://${configured.replace(/\/+$/, '')}`
-    const wsUrl = await fetchBrowserWsUrl(base)
-    return wsUrl ? { wsUrl, port: null } : null
-  }
-  const state = await readBrowserState()
-  if (!state?.port) return null
-  const wsUrl = await fetchBrowserWsUrl(`http://127.0.0.1:${state.port}`)
-  return wsUrl ? { port: state.port ?? null, wsUrl } : null
+async function resolveBrowser(): Promise<BrowserEndpoint | null> {
+  return resolveBrowserEndpoint({ stateFile: BROWSER_STATE_FILE, profileDir: PROFILE_DIR })
 }
 
 async function listTargets(): Promise<Array<{ targetId: string; url: string; title: string; type: string }>> {
@@ -351,6 +337,9 @@ async function activeTargetId(): Promise<string | null> {
 async function snapshotSpaces(): Promise<Array<Record<string, unknown>>> {
   const targets = await listTargets()
   const activeId = await activeTargetId()
+  // Resolved once: `active` can drop to null across the awaits above and below.
+  const viewportFit = active?.viewportFit
+  viewportFit?.prune(targets.map((target) => target.targetId))
   const spaces: Array<Record<string, unknown>> = []
   for (const target of targets.slice(0, 30)) {
     const frame = frameCache.get(target.targetId)
@@ -360,10 +349,14 @@ async function snapshotSpaces(): Promise<Array<Record<string, unknown>>> {
       active!.sessions.call(target.targetId, 'Runtime.evaluate', { expression: HUMAN_PROBE_JS, returnByValue: true, awaitPromise: false }, 3000)
         .then((result) => { const r = result as { result?: { value?: unknown } }; probeCache.set(target.targetId, { at: Date.now(), human: r.result?.value || null }) }).catch(() => { /* ignore */ })
     }
-    spaces.push({ targetId: target.targetId, url: target.url, title: target.title, active: target.targetId === activeId, lastActive: frame?.lastActive || 0, viewportW: frame?.viewportW || session?.viewportW, viewportH: frame?.viewportH || session?.viewportH, humanCheck: cached?.human || null })
+    // `fit` is present only while the panel's "fit to sidebar" override is active on this page.
+    const fit = viewportFit?.get(target.targetId)
+    spaces.push({ targetId: target.targetId, url: target.url, title: target.title, active: target.targetId === activeId, lastActive: frame?.lastActive || 0, viewportW: frame?.viewportW || session?.viewportW, viewportH: frame?.viewportH || session?.viewportH, humanCheck: cached?.human || null, ...(fit ? { fit } : {}) })
   }
   spaces.sort((a, b) => Number(b.active) - Number(a.active) || (b.lastActive as number) - (a.lastActive as number))
-  return spaces
+  // The target list is flat; the runtime's task-space file says which agent
+  // window/space each page lives in. The panel groups its Spaces grid by it.
+  return tagTargets(spaces as Array<Record<string, unknown> & { targetId: string }>, await readTaskSpaces())
 }
 
 async function connectLoop(): Promise<void> {
@@ -375,7 +368,14 @@ async function connectLoop(): Promise<void> {
       await new Promise<void>((resolve, reject) => { ws.addEventListener('open', () => resolve(), { once: true } as AddEventListenerOptions); ws.addEventListener('error', () => reject(new Error('ws error')), { once: true } as AddEventListenerOptions) })
       const cdp = new CdpClient(ws)
       const sessions = new TargetSessions(cdp)
-      active = { ...browser, ws, cdp, sessions }
+      // A fit that had to be re-sent (its pictures stopped following it) is due a fresh picture and page list at once.
+      const viewportFit = new ViewportFitRegistry(cdp, Date.now, (targetId) => {
+        const live = active
+        if (!live) return
+        void refreshViewportMetadata(live, targetId)
+        viewportSettler.schedule(targetId)
+      })
+      active = { ...browser, ws, cdp, sessions, viewportFit }
       publishStatus({ browserConnected: true })
       await manager.browserConnected()
       await new Promise<void>((resolve) => { ws.addEventListener('close', () => resolve(), { once: true } as AddEventListenerOptions); ws.addEventListener('error', () => resolve(), { once: true } as AddEventListenerOptions) })
@@ -384,6 +384,9 @@ async function connectLoop(): Promise<void> {
     } catch (error) {
       publishStatus({ state: 'failed', code: 'browser-disconnected', message: (error as Error).message, browserConnected: false })
     } finally {
+      // The overrides died with the connection; just drop the bookkeeping.
+      viewportSettler.cancelAll()
+      active?.viewportFit.dispose()
       active = null
       await sleep(2000)
     }
@@ -509,13 +512,60 @@ interface WindowSizeCacheEntry {
 const windowSizeCache = new Map<string, WindowSizeCacheEntry>()
 const windowSizeViewportRefresh = new Map<string, ReturnType<typeof setTimeout>>()
 
+// EGO_CAST_FIT_IDLE_MS is an undocumented test hook (a real-browser check cannot wait five minutes).
+// The guard reads `active` through these closures so a browser reconnect (active is reassigned) is picked up.
+const fitIdle = new FitIdleGuard(fitIdleClearMs(), {
+  fittedCount: () => (active ? active.viewportFit.fittedTargetIds().length : 0),
+  clearAll: () => (active ? active.viewportFit.clearAll() : Promise.resolve(0)),
+})
+
+/**
+ * After a fit/unfit, make the capture session advertise the new CSS viewport at
+ * once: the panel maps its clicks through the frame's vw/vh, so stale metadata
+ * would offset input until the next 1 s sync. Only a session that already exists
+ * is refreshed — `ensure()` would otherwise attach one just for this. The new
+ * `fit` is also pushed to connected panels without waiting for the next tick.
+ */
+async function refreshViewportMetadata(browser: ActiveBrowser, targetId: string): Promise<void> {
+  if (browser.sessions.get(targetId)) await browser.sessions.updateViewport(targetId).catch(() => { /* best effort */ })
+  if (sseClients.size > 0) snapshotSpaces().then((spaces) => broadcast('spaces', spaces)).catch(() => { /* ignore */ })
+}
+
+/** What the page itself reports as its viewport, or null when it cannot be read promptly (busy page, open dialog, gone). */
+const VIEWPORT_MEASURE_TIMEOUT_MS = 1500
+async function readPageViewport(browser: ActiveBrowser, targetId: string): Promise<PageViewport | null> {
+  const result = await browser.sessions.call(targetId, 'Runtime.evaluate', { expression: PAGE_VIEWPORT_EXPRESSION, returnByValue: true }, VIEWPORT_MEASURE_TIMEOUT_MS) as { result?: { value?: unknown } }
+  return parsePageViewport(result.result?.value)
+}
+
+/**
+ * Chrome hands a changed viewport to the renderer a few tens of ms after the CDP call has answered,
+ * and a page that does not repaint produces no screencast frame for it, so the panel would keep
+ * showing the old picture until the backstop fires seconds later. Once the change has settled,
+ * take one fresh picture (it re-reads the viewport itself) and re-publish the page list. Debounced
+ * per page: a drag-resize that fires many applies settles once, after the last.
+ */
+const VIEWPORT_SETTLE_MS = 150
+const viewportSettler = createSettler(VIEWPORT_SETTLE_MS, async (targetId) => {
+  const browser = active
+  if (!browser) return
+  await manager.refresh(targetId)
+  await refreshViewportMetadata(browser, targetId)
+})
+
 async function main(): Promise<void> {
   stopSiblingWorkers()
   rmSync(CAST_STATE_FILE, { force: true })
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    // Only panel-owned paths count as consumer activity (see fit-idle.ts): the host's /api/health
+    // probe (every ego_* call) and /api/viewport/repair (after every agent script) are NOT a panel
+    // being open, and must not keep an abandoned fit alive past the idle clear.
+    if (isPanelConsumerRequest(req.method, url.pathname)) fitIdle.refresh()
     try {
-      if (req.method === 'GET' && url.pathname === '/api/health') return sendJson(res, 200, { workerOk: true, browserConnected: !!active, capture: manager.status() })
+      // browserStateSource says how the connected browser was found, so a
+      // report can tell a DevToolsActivePort attach from a browser.json one.
+      if (req.method === 'GET' && url.pathname === '/api/health') return sendJson(res, 200, { workerOk: true, browserConnected: !!active, browserStateSource: active?.source ?? null, capture: manager.status() })
       if (req.method === 'GET' && url.pathname === '/api/spaces') return sendJson(res, 200, { ok: true, spaces: active ? await snapshotSpaces() : [], capture: manager.status() })
       if (req.method === 'GET' && url.pathname === '/api/snapshot') {
         const browser = active
@@ -525,7 +575,7 @@ async function main(): Promise<void> {
         const targets = await listTargets()
         const targetId = url.searchParams.get('targetId') || await activeTargetId() || targets[0]?.targetId
         if (!targetId || !targets.some((target) => target.targetId === targetId)) return sendJson(res, 409, { ok: false, error: 'target is no longer available' })
-        const png = await captureSnapshot(browser.sessions, targetId, maxWidth)
+        const png = await browser.viewportFit.exclusive(targetId, (holder) => captureSnapshot(routeSnapshotSessions(browser.sessions, browser.cdp, holder), targetId, maxWidth))
         res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' })
         return res.end(png)
       }
@@ -638,6 +688,59 @@ async function main(): Promise<void> {
           return sendJson(res, 503, { ok: false, code: 'window-resize-failed', error: (error as Error).message || String(error) })
         }
       }
+      // Panel "fit to sidebar": emulate a CSS viewport on one page. Emulation, not
+      // window bounds — Chrome will not shrink a window below ~500 px. The override
+      // lives on a dedicated CDP session (see viewport-fit.ts) until `clear`.
+      if (req.method === 'POST' && url.pathname === '/api/viewport') {
+        const body = await readJson(req)
+        const clear = body.clear === true
+        const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+        if (!clear && !(positive(body.width) && positive(body.height))) {
+          return sendJson(res, 400, { ok: false, error: 'width and height (or clear) are required' })
+        }
+        if (body.targetId !== undefined && !(typeof body.targetId === 'string' && body.targetId !== '')) {
+          return sendJson(res, 400, { ok: false, error: 'targetId must be a non-empty string' })
+        }
+        if (body.deviceScaleFactor !== undefined && !(typeof body.deviceScaleFactor === 'number' && Number.isFinite(body.deviceScaleFactor))) {
+          return sendJson(res, 400, { ok: false, error: 'deviceScaleFactor must be a finite number' })
+        }
+        if (!active) return sendJson(res, 409, { ok: false, code: 'browser-disconnected', error: 'no live browser' })
+        const browser = active
+        const targetId = typeof body.targetId === 'string' ? body.targetId : await activeTargetId()
+        if (!targetId) return sendJson(res, 409, { ok: false, error: 'no active target' })
+        try {
+          const known = (await listTargets()).some((target) => target.targetId === targetId)
+          if (clear) {
+            const had = await browser.viewportFit.clear(targetId)
+            // Clearing is idempotent for a page we know or fitted; only a page that never existed is an error.
+            if (!had && !known) return sendJson(res, 404, { ok: false, error: 'target not found' })
+            void refreshViewportMetadata(browser, targetId)
+            viewportSettler.schedule(targetId)
+            return sendJson(res, 200, { ok: true, fit: false })
+          }
+          if (!known) return sendJson(res, 404, { ok: false, error: 'target not found' })
+          const fit = await browser.viewportFit.apply(targetId, body.width as number, body.height as number, body.deviceScaleFactor)
+          await refreshViewportMetadata(browser, targetId)
+          viewportSettler.schedule(targetId)
+          return sendJson(res, 200, { ok: true, fit: true, viewport: { width: fit.width, height: fit.height }, deviceScaleFactor: fit.deviceScaleFactor })
+        } catch (error) {
+          if (error instanceof TargetNotFoundError) return sendJson(res, 404, { ok: false, error: 'target not found' })
+          return sendJson(res, 502, { ok: false, error: (error as Error).message || String(error) })
+        }
+      }
+      // Host-initiated, after an agent script finished: another CDP session's screenshot (the agent's own)
+      // can knock a fitted page out of its fit while this worker still reports it. Re-applies only the
+      // pages that really drifted; see ViewportFitRegistry.repair.
+      if (req.method === 'POST' && url.pathname === '/api/viewport/repair') {
+        const browser = active
+        if (!browser) return sendJson(res, 200, { ok: true, fits: 0, repaired: [] })
+        const repaired = await browser.viewportFit.repair((targetId) => readPageViewport(browser, targetId))
+        for (const targetId of repaired) {
+          void refreshViewportMetadata(browser, targetId)
+          viewportSettler.schedule(targetId)
+        }
+        return sendJson(res, 200, { ok: true, fits: browser.viewportFit.fittedTargetIds().length, repaired })
+      }
       if (req.method === 'GET' && url.pathname === '/api/watch/status') return sendJson(res, 200, { ok: true, ...manager.status() })
       if (req.method === 'GET' && url.pathname === '/api/video/status') return sendJson(res, 200, { ok: true, ...manager.status(), mime: videoInit?.mime || null })
       if (req.method === 'POST' && url.pathname === '/api/config') { castConfig = normalizeConfig(await readJson(req)); await manager.updateConfig(); return sendJson(res, 200, { ok: true, config: castConfig }) }
@@ -708,16 +811,21 @@ async function main(): Promise<void> {
       if (req.method === 'POST' && url.pathname === '/api/close') { const { targetId } = await readJson(req); if (!active || !targetId) return sendJson(res, 400, { ok: false, error: 'targetId required' }); await active.cdp.call('Target.closeTarget', { targetId }); return sendJson(res, 200, { ok: true }) }
       if (req.method === 'POST' && url.pathname === '/api/flush') {
         if (!active) return sendJson(res, 409, { ok: false, error: 'no live browser' })
-        // Report the actual jar size before nudging Chrome to persist it. The
-        // old handler returned {ok:true} without counts, so callers saw
-        // total:0 even when the browser held cookies (#93).
-        let total = 0
-        try {
-          const jar = await active.cdp.call('Storage.getCookies', {}) as { cookies?: unknown[] }
-          total = Array.isArray(jar.cookies) ? jar.cookies.length : 0
-        } catch { /* leave 0 */ }
-        try { await active.cdp.call('Storage.flushCookies') } catch { /* best effort */ }
-        return sendJson(res, 200, { ok: true, total, flushed: total })
+        // #139: `Storage.flushCookies` does not exist in CDP. Chromium writes
+        // `<profile>/Default/Network/Cookies` when it exits cleanly, so a
+        // flush is a graceful `Browser.close` (see auth-flush.ts). The caller
+        // only gets ok:true once the DevTools socket has actually closed; the
+        // next ego_* call cold-starts a fresh browser.
+        const outcome = await flushAuthCookies(active, { closeTimeoutMs: FLUSH_CLOSE_TIMEOUT_MS })
+        if (!outcome.ok) {
+          return sendJson(res, 502, {
+            ok: false,
+            total: outcome.total,
+            flushed: 0,
+            error: outcome.error ?? 'browser did not close gracefully',
+          })
+        }
+        return sendJson(res, 200, { ok: true, total: outcome.total, flushed: outcome.persistent })
       }
       if (req.method === 'GET' && url.pathname === '/api/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' })
@@ -744,6 +852,10 @@ async function main(): Promise<void> {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(CAST_STATE_FILE, JSON.stringify({ port, pid: process.pid }, null, 2))
   const metadataTimer = setInterval(() => {
+    // A connected panel keeps the clock fresh; without one, tick clears every fit once the
+    // idle window passed (a vanished panel must not leave the agent's page at sidebar width).
+    if (sseClients.size > 0) fitIdle.refresh()
+    else void fitIdle.tick()
     if (!active || sseClients.size === 0) return
     snapshotSpaces().then((spaces) => broadcast('spaces', spaces)).catch(() => { /* ignore */ })
   }, 1000)

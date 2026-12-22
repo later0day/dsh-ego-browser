@@ -39,14 +39,14 @@ import { chmodSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { importLoginCookies } from './login-import.ts'
 import { importLoginCookiesFromExtension } from './login-extension.ts'
 import { BrowserStateStore } from './browser-state.ts'
 import { installTui } from './tui/integration.ts'
 import { installBrowserPanel } from './tui/panel.ts'
-import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserState, readTaskSpaceGroups } from './worker-client.ts'
+import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserStateWithFallback, readTaskSpaceGroups, repairViewportFit } from './worker-client.ts'
 import { safeLocatorSummary, toolCallTitle } from './tui/presentation.ts'
 import { initCastServer, markEgoToolCall, getLastEgoActivity, publishCursor } from './cast-server.ts'
 import { EGO_HELP_DOCS, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
@@ -62,6 +62,7 @@ import { registerRemoteUiTrust } from './remote-ui-trust.ts'
 import { ResidentProcess, ResidentNotRunningError, type ResidentFrame } from './resident.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, parseJsonArg, asStringArray } from './util.ts'
+import { redactDshToken, resolveDshWebLoginUrl } from './dsh-web.ts'
 import type { AttachmentStoreLike, EgoContext, ImageAttachmentRefLike, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
 
 export const name = 'ego-browser'
@@ -98,9 +99,9 @@ const DEFAULT_GRACE_MS = 15_000
 const TOOL_TIMEOUT_MS = 120_000
 /** Three-line onboarding shown by ego_status; the full text lives in ego_help. */
 const STATUS_RULES_SUMMARY = [
-  '先观察再动作：ego_snapshot（ref 只对本次快照有效）/ ego_tabs list。',
+  '直接调用即可：已知 selector 可直接 click / fill，需要找结构时才用 ego_snapshot（ref 是 backendNodeId，同一文档内节点存活期间跨快照有效，文档导航后失效）；不确定标签页时才用 ego_tabs list。',
   '每次只做一个会改变页面的动作，之后用 ego_verify 断言预期，或 ego_page_info / ego_read_element 确认效果。',
-  '超时或找不到目标时重新快照，不要原样重试；失败按返回的 retry / hint 处理。',
+  'ego_navigate 超时多为“等待被截断”，页面通常已加载：改用 wait:false 或先 ego_page_info 确认，不要原样重试；找不到目标时重新快照再定位。',
 ].join('\n')
 /**
  * Last full snapshot text per session/space/scope, used to serve
@@ -141,6 +142,31 @@ export const LITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'ego_replay',
   'ego_screenshot',
 ])
+/**
+ * Always-on core for `toolProfile=auto` (issue #119): the cheapest browsing
+ * loop, so a browser-free session pays ~8 tool definitions instead of ~37.
+ * The remaining 29 tools register behind a `when` predicate (see apply())
+ * that admits them once the session has touched the browser — the first
+ * ego_* call, or an agent browser already running at mount — and stays true
+ * for the rest of the session so the resolved tool set never thrashes the
+ * prompt cache.
+ */
+export const AUTO_CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'ego_status',
+  'ego_help',
+  'ego_doctor',
+  'ego_navigate',
+  'ego_snapshot',
+  'ego_click',
+  'ego_fill',
+  'ego_screenshot',
+])
+/**
+ * Appended to the core-tool descriptions in `auto` so the model knows the
+ * rest of the surface exists without paying for its definitions.
+ */
+export const AUTO_ACTIVATION_NOTE =
+  '\n\n[toolProfile=auto] Calling this tool (or any other ego_* tool, or ego_help) enables all remaining browser tools for the rest of this session.'
 /**
  * Ref-based actions that may opt into the snapshot generation guard. Passing
  * no snapshotId preserves the historical behavior for old callers.
@@ -625,6 +651,13 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_HEADLESS === undefined && isHeadlessDetected(platform, env)) {
     env.EGO_LINUX_HEADLESS = '1'
   }
+  // The `headless` setting opts a desktop into the same mode: no window and, on
+  // macOS, no Dock icon for the agent's Chrome. Only the setting's `true` writes
+  // anything, and only when the env var is unset — an explicit EGO_LINUX_HEADLESS
+  // (including "0") always wins, and `false` never forces a headed browser.
+  if (env.EGO_LINUX_HEADLESS === undefined && cfg?.headless === true) {
+    env.EGO_LINUX_HEADLESS = '1'
+  }
   // User-configured extra Chrome args (settings field `chromeArgs`). Bridge to
   // EGO_LINUX_EXTRA_ARGS, which the vendored runtime's launch() spreads into
   // the Chrome argv. A user-set env var wins (escape hatch for power users).
@@ -774,11 +807,133 @@ async function openAgentWindow(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<
   }
 }
 
+/** Outcome of {@link stopAgentBrowser}. */
+export interface StopAgentBrowserResult {
+  ok: boolean
+  /** True only when a live browser was confirmed gone after `--stop`. */
+  stopped: boolean
+  /** Why nothing was stopped when that is not an error. */
+  reason?: 'not-running'
+  error?: string
+}
+
+export interface StopAgentBrowserOptions {
+  /** How long to keep checking that the browser pid is gone once `--stop` exited 0. 0 = a single check. */
+  settleMs?: number
+  /** Runs once, right before `--stop` is spawned and only when a state file exists. */
+  beforeStop?: () => void
+}
+
+/**
+ * Stop the backing browser with the runtime's own `--stop` (graceful
+ * `Browser.close`, then SIGTERM) and confirm the process is gone. This is the
+ * single stop path: the idle reaper and `POST /api/ego/release` both use it.
+ *
+ * A missing `browser.json` means nothing is running — that is a success with
+ * `stopped: false`, never an error, and no process is spawned. A stale file
+ * (pid already dead) still runs `--stop` so the stale state and profile lock are
+ * cleaned up, and reports `stopped: false`. A resident `--serve` process is
+ * deliberately left alone: it notices the closed CDP channel on its next request
+ * and the plugin's cold-start path respawns it (see `runEgoScript`).
+ */
+export async function stopAgentBrowser(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+  { settleMs = 0, beforeStop }: StopAgentBrowserOptions = {},
+): Promise<StopAgentBrowserResult> {
+  try {
+    const e = process.env
+    const isWin = process.platform === 'win32'
+    const home = e.HOME || e.USERPROFILE || (isWin ? e.LOCALAPPDATA || '' : homedir())
+    const stateDir =
+      e.EGO_LINUX_STATE_DIR ||
+      (isWin
+        ? (e.LOCALAPPDATA || `${home}\\AppData\\Local`) + '\\ego-lite-linux'
+        : `${e.XDG_STATE_HOME || `${home}/.local/state`}/ego-lite-linux`)
+    const { readFile } = await import('node:fs/promises')
+    let stateText: string
+    try {
+      stateText = await readFile(`${stateDir}/browser.json`, 'utf8')
+    } catch {
+      return { ok: true, stopped: false, reason: 'not-running' } // no state file → no browser
+    }
+    // `kill(pid, 0)` signals nothing: it only reports whether the pid exists.
+    let livePid: number | undefined
+    try {
+      const pid = JSON.parse(stateText).pid
+      if (Number.isInteger(pid) && pid > 0) {
+        process.kill(pid, 0)
+        livePid = pid
+      }
+    } catch { /* unreadable pid, or not alive: --stop below still clears the stale state */ }
+    beforeStop?.()
+    const handle = ctx.subprocess.spawn({
+      argv: [process.execPath, cfg.egoBin, '--stop'],
+      cwd: process.cwd(),
+      env: resolveEgoEnv(cfg),
+      stdio: {
+        stdin: { data: '' },
+        stdout: { maxBytes: 1024 },
+        stderr: { maxBytes: 1024 },
+      },
+      graceMs: 8_000,
+    })
+    const outcome = await handle.done
+    if (outcome.exitCode !== 0) {
+      const stderr = readAll(handle.collected.stderr).trim()
+      return {
+        ok: false,
+        stopped: false,
+        error: stderr || `ego-browser --stop exited with ${outcome.exitCode !== null ? `code ${outcome.exitCode}` : `signal ${String(outcome.signal)}`}`,
+      }
+    }
+    if (livePid === undefined) return { ok: true, stopped: false, reason: 'not-running' }
+    const deadline = Date.now() + settleMs
+    for (;;) {
+      try {
+        process.kill(livePid, 0)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return { ok: true, stopped: true }
+      }
+      if (Date.now() >= deadline) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return { ok: false, stopped: false, error: 'the browser process is still running after --stop' }
+  } catch (err) {
+    return { ok: false, stopped: false, error: describeSpawnFailure(err) }
+  }
+}
+
+/**
+ * The task space a panel-initiated page belongs to. With a calling conversation
+ * (`sessionId`) and session-scoped spaces on, that is the space its own ego_*
+ * tools default to (`dsh-agent-<sid8>`), so the page shows up in that
+ * conversation's panel instead of the shared one. Everything else — no
+ * sessionId, or scoping off — keeps the pre-existing shared default.
+ *
+ * The base is the CONFIGURED default (what the per-session tracker is seeded
+ * with), not `cfg.defaultSpace`: that getter resolves through whichever tool
+ * call happens to be in flight, which this HTTP-initiated path must not inherit.
+ * @internal exported for tests
+ */
+export function panelSpaceName(
+  cfg: { configuredDefaultSpace?: string | number; defaultSpace: string | number; sessionScopedSpaces?: boolean },
+  sessionId?: string,
+): string | number {
+  const shared = str(cfg.defaultSpace, DEFAULT_SPACE)
+  if (sessionId === undefined || sessionId === '' || cfg.sessionScopedSpaces === false) return shared
+  const base = cfg.configuredDefaultSpace ?? DEFAULT_SPACE
+  const scoped = spaceNameForSession(sessionId, base, true)
+  // An id with no usable characters yields no scoped name; treat it as absent.
+  return scoped === base ? shared : scoped
+}
+
 /** Open a new real Chrome window for the watch panel's `+` button. */
 async function openPanelWindow(
   ctx: EgoContext,
   cfg: EgoRuntimeConfig,
   url: string,
+  sessionId?: string,
 ): Promise<{ ok: boolean; targetId?: string; error?: string }> {
   const wanted = url.trim() === '' ? 'about:blank' : url.trim()
   if (!/^(https?:\/\/|about:blank$)/i.test(wanted)) {
@@ -786,7 +941,7 @@ async function openPanelWindow(
   }
   try {
     const result = await runWithStaleSpaceRetry(ctx, cfg, {}, () =>
-      `${useSpace(str(cfg.defaultSpace, DEFAULT_SPACE))}` +
+      `${useSpace(panelSpaceName(cfg, sessionId))}` +
       `const __created = await ego.createWindow(${j(wanted)})\n` +
       `console.log('${SENTINEL}' + JSON.stringify({ ok: true, targetId: __created && __created.targetId ? __created.targetId : null }))\n`,
     )
@@ -811,13 +966,19 @@ export async function runWithStaleSpaceRetry(
   buildScript: () => string,
   graceOverrideMs?: number,
 ): Promise<WarmupResult> {
-  let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
-  if (!result.ok && /task space not found: \d+/.test(result.error ?? '')) {
-    cfg.spaceTracker.resetToName()
-    result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+  try {
+    let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+    if (!result.ok && /task space not found: \d+/.test(result.error ?? '')) {
+      cfg.spaceTracker.resetToName()
+      result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+    }
+    if (!result.ok && isColdStartError(result.error ?? '')) cfg.onColdStartFailure?.()
+    return result
+  } finally {
+    // The script's own CDP session (a screenshot, an emulation prelude) may have knocked a panel "fit to
+    // sidebar" off the page; have the worker put it back. Does nothing unless a fit was applied.
+    void repairViewportFit()
   }
-  if (!result.ok && isColdStartError(result.error ?? '')) cfg.onColdStartFailure?.()
-  return result
 }
 /** Find the last line carrying the sentinel and JSON-parse its payload. */
 function parseSentinel(stdout: string): Record<string, unknown> | undefined {
@@ -870,14 +1031,16 @@ interface EgoRuntimeConfig {
   targetTracker: TargetTracker
   /** True = each DSH session gets its own task space. */
   readonly sessionScopedSpaces: boolean
-  /** Registered tool surface: full (default) or lite. */
-  readonly toolProfile: 'full' | 'lite'
+  /** Registered tool surface: full (default), lite, or auto (lazy long tail). */
+  readonly toolProfile: 'full' | 'lite' | 'auto'
   readonly defaultSpace: string | number
   maxOutputBytes: number
   graceMs: number
   readonly chromePath: string
   /** macOS only: pass --use-mock-keychain to Chrome so cookies flush to disk (#93). */
   readonly useMockKeychain: boolean
+  /** Run the agent browser headless (no window, no Dock icon). Read on every spawn; applies at the next cold start. */
+  readonly headless: boolean
   readonly captureBackend: ResolvedConfig['captureBackend']
   readonly streamProfile: ResolvedConfig['streamProfile']
   readonly cdpFps: number
@@ -1008,7 +1171,7 @@ function stopResidentTransport(): void {
  */
 export function ensureResidentTransport(cfg: EgoRuntimeConfig): ResidentProcess {
   const extraCliArgs = filterArgs(cfg.egoCliArgs ?? '', EGO_CLI_BLOCKED)
-  const key = JSON.stringify([cfg.egoBin, extraCliArgs])
+  const key = JSON.stringify([cfg.egoBin, extraCliArgs, cfg.headless === true])
   if (residentTransport !== null && residentTransportKey === key && residentTransport.alive) {
     return residentTransport
   }
@@ -1232,14 +1395,40 @@ export const spaceParam = {
 }
 
 /**
- * Optional generation guard for ref-based actions. Passing the snapshotId from
- * ego_snapshot makes a stale ref fail closed instead of clicking whatever now
- * occupies the same ref number. Omit it for backward compatibility.
+ * Optional generation guard for ref-based actions (#141).
+ *
+ * Refs are CDP backendNodeIds and stay valid while the DOM node lives, even
+ * across newer snapshots of the same document. Passing the snapshotId from
+ * ego_snapshot is still checked: an older id is accepted while its target ref
+ * is in the current snapshot, and otherwise fails closed with STALE_REF (naming
+ * the element's new ref when it can be identified unambiguously). Omit it for
+ * backward compatibility.
  */
 export const snapshotIdParam = {
   type: 'string',
   description:
-    'Optional snapshotId returned by ego_snapshot. When provided, the action is rejected with STALE_REF if a newer full snapshot has since replaced that generation. Omit to keep the old behavior.',
+    'Optional snapshotId returned by ego_snapshot. An older snapshotId is accepted while the target ref still exists in the current snapshot (refs are stable backendNodeIds); if the ref is gone the action is rejected with STALE_REF, naming the new ref when it can be matched by locator/role+name. Omit to skip the guard.',
+}
+
+/**
+ * Pull a ref out of an action's selector argument. Mirrors the runtime's
+ * parseRef: `ref=20`, `@20` or a bare `20` all name ref 20. CSS selectors,
+ * xpath=, loc= and text= selectors return undefined (they are not refs).
+ */
+export function refFromSelectorArg(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const match = /^(?:ref=|@)?(\d+)$/.exec(value.trim())
+  return match ? match[1] : undefined
+}
+
+/** The refs a guarded action targets through its selector-like arguments. */
+export function targetRefsFromArgs(args: Record<string, unknown>): string[] {
+  const refs: string[] = []
+  for (const key of ['selector', 'from', 'to'] as const) {
+    const ref = refFromSelectorArg(args[key])
+    if (ref !== undefined && !refs.includes(ref)) refs.push(ref)
+  }
+  return refs
 }
 
 /**
@@ -1332,10 +1521,23 @@ export function deliverToSession(
   const session = (exec?.agent as { session?: { append?: unknown } } | undefined)?.session
   if (session === undefined || typeof session.append !== 'function') return false
   try {
-    const projections = ctx.get?.('sessionProjections') as
-      | { stateOf?: (target: unknown, key: string) => { lastTurn?: unknown } | undefined }
+    // dsh 0.3 deprecates `sessionProjections.stateOf` (one warning per key) and
+    // it still throws for a stopped unit. `agents.turnBoundaryOf` reads the same
+    // host-only projection through the domain service that owns it — no warning,
+    // no throw — and has existed since 0.2.x, so it is the preferred read with
+    // the raw registry kept only as the fallback for older hosts.
+    const agents = ctx.get?.('agents') as
+      | { turnBoundaryOf?: (target: unknown) => { lastTurn?: unknown } | undefined }
       | undefined
-    const turn = projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
+    let turn: unknown
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      turn = agents.turnBoundaryOf(session)?.lastTurn
+    } else {
+      const projections = ctx.get?.('sessionProjections') as
+        | { stateOf?: (target: unknown, key: string) => { lastTurn?: unknown } | undefined }
+        | undefined
+      turn = projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
+    }
     if (typeof turn !== 'number') return false
     ;(session.append as (target: string, payload: unknown) => void)('deliverables/presented', {
       turn,
@@ -1471,8 +1673,15 @@ export const rawScriptPrelude = (
  * `const`, so all four actions died with `SyntaxError: Identifier 'task' has
  * already been declared` before anything reached the browser.
  *
- * Contract: the space pin is declared EXACTLY once, ahead of the capability
- * guard, and the branches never re-declare it.
+ * Contract: for switch / open / close the space pin is declared EXACTLY once,
+ * ahead of the capability guard, and the branches never re-declare it. `list`
+ * is read-only (#134): pinning the space would create it — and its about:blank
+ * tab — just to read the tab table, so list emits no pin at all and reads
+ * `browser.listTabs()` / `taskSpaces.list()` directly.
+ *
+ * `pinSpace` re-adds that pin for `list` when the runtime needs it: the official
+ * ego lite SDK scopes `browser.listTabs()` to a task space and throws
+ * `Task space not selected` without one (#132).
  *
  * #87: the official ego-lite runtime does not implement every helper the
  * bundled runtime provides. A missing capability reports
@@ -1483,8 +1692,13 @@ export const tabsScript = (opts: {
   targetId?: string
   url?: string
   space: string | number
+  /** Pin the space even for a read-only `list` (external runtimes need it). */
+  pinSpace?: boolean
 }): string => {
-  const space = useSpace(opts.space)
+  // list must stay side-effect free even when the runtime would happily
+  // create the space (and its blank anchor tab) for it — unless the caller
+  // says this runtime cannot list tabs without a selected space.
+  const space = opts.action === 'list' && opts.pinSpace !== true ? '' : useSpace(opts.space)
   const action = opts.action
   const targetId = opts.targetId ?? ''
   const url = opts.url ?? ''
@@ -2086,11 +2300,121 @@ function callingSessionId(exec: ToolExec | undefined): string | undefined {
   return typeof id === 'string' && id !== '' ? id : undefined
 }
 
+/**
+ * Read-only browser probe consulted by `ego_tabs` action="list" BEFORE any
+ * script is built or spawned, so a list never boots a browser (#134).
+ * Swappable for tests the way `pendingTargetPin` is; production uses the
+ * browser.json + DevToolsActivePort fallback read.
+ */
+let tabsListBrowserProbe: () => Promise<{ running: boolean; headless?: boolean }> =
+  readBrowserStateWithFallback
+
+/** @internal exported for tests */
+export function setTabsListBrowserProbeForTests(
+  probe: () => Promise<{ running: boolean; headless?: boolean }>,
+): void {
+  tabsListBrowserProbe = probe
+}
+
+/** @internal exported for tests */
+export function resetTabsListBrowserProbeForTests(): void {
+  tabsListBrowserProbe = readBrowserStateWithFallback
+}
+
+/**
+ * True when `egoBin` is not the vendored runtime.
+ *
+ * The official ego lite CLI is a native `.exe`, and `egoBin` is executed as
+ * `node <script>`, so reaching it requires a user-supplied Node bridge (#132).
+ * Any such external runtime differs in the two ways this file has to know
+ * about: there is no `browser.json` to probe, and the tab facade is scoped to a
+ * task space.
+ */
+export const isExternalRuntime = (
+  cfg: { egoBin: string },
+  bundled = DEFAULT_EGO_BIN,
+): boolean => {
+  const configured = typeof cfg.egoBin === 'string' ? cfg.egoBin.trim() : ''
+  if (configured === '') return false
+  return resolve(configured) !== resolve(bundled)
+}
+
+/** How long an external-runtime reachability answer is reused (one spawn each). */
+const EXTERNAL_PROBE_TTL_MS = 2000
+let externalProbeCache: { at: number; running: boolean } | null = null
+
+/** @internal exported for tests */
+export function resetExternalProbeForTests(): void {
+  externalProbeCache = null
+}
+
+/**
+ * One-line probe for an external runtime: ask it whether it answers.
+ *
+ * `taskSpaces.list()` is the cheapest call that needs no selected task space, so
+ * a read-only reachability check never mutates the user's browser.
+ */
+export const EXTERNAL_PROBE_SCRIPT =
+  `try { const __spaces = await taskSpaces.list(); ` +
+  `console.log('${SENTINEL}' + JSON.stringify({ ok: true, spaces: (__spaces || []).length })) } ` +
+  `catch (e) { console.log('${SENTINEL}' + JSON.stringify({ ok: false, error: String((e && e.message) || e) })) }\n`
+
+/** Ask an external runtime (e.g. an ego lite bridge) whether it is reachable. */
+async function probeExternalRuntime(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+): Promise<boolean> {
+  const cached = externalProbeCache
+  if (cached !== null && Date.now() - cached.at < EXTERNAL_PROBE_TTL_MS) return cached.running
+  let running = false
+  try {
+    const handle = ctx.subprocess.spawn({
+      argv: [process.execPath, cfg.egoBin, 'nodejs'],
+      cwd: process.cwd(),
+      env: resolveEgoEnv(cfg),
+      stdio: {
+        stdin: { data: EXTERNAL_PROBE_SCRIPT },
+        stdout: { maxBytes: 4096 },
+        stderr: { maxBytes: 4096 },
+      },
+      graceMs: 8_000,
+    })
+    const outcome = await handle.done
+    running = outcome.exitCode === 0 && readAll(handle.collected.stdout).includes(SENTINEL)
+  } catch {
+    running = false
+  }
+  externalProbeCache = { at: Date.now(), running }
+  return running
+}
+
+/**
+ * Mode-aware "is there a browser to talk to?".
+ *
+ * The bundled runtime answers from `browser.json`; an external runtime has no
+ * state file at all, so asking it is the only honest answer — otherwise the
+ * #134 read-only guard reports every call as "browser not running".
+ */
+async function probeRuntimeReachable(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+): Promise<{ running: boolean }> {
+  if (isExternalRuntime(cfg)) return { running: await probeExternalRuntime(ctx, cfg) }
+  return tabsListBrowserProbe()
+}
+
 interface EgoToolOptions {
   name: string
   description: string
   parameters: Record<string, unknown>
   buildScript: (args: Record<string, unknown>) => string
+  /**
+   * Optional gate run before any script is built or spawned. When it returns a
+   * value, that value becomes the tool result verbatim — no buildScript, no
+   * subprocess, no afterExecute (#134: `ego_tabs` list on a stopped browser).
+   * Returning undefined continues down the normal execution path.
+   */
+  precheck?: (args: Record<string, unknown>) => unknown | Promise<unknown>
   afterExecute?: (args: Record<string, unknown>, value: unknown) => void
   /**
    * Post-process the canonical tool value before it is rendered. Used by
@@ -2117,6 +2441,12 @@ interface EgoToolOptions {
   successHint?: (args: Record<string, unknown>, value: unknown) => string | undefined
   /** Files this call produced, surfaced as session deliverables. */
   deliverFiles?: (args: Record<string, unknown>, value: unknown) => DeliverableFile[]
+  /**
+   * Optional scrubber for a script-failure message (e.g. a secret that was
+   * embedded in a one-off navigation URL). Applied before the message is
+   * classified, returned or written to a trajectory.
+   */
+  redactError?: (message: string) => string
 }
 
 function observeEgoTool<T>(cfg: EgoRuntimeConfig, name: string, args: Record<string, unknown>, run: () => Promise<T> | T): Promise<T> {
@@ -2153,16 +2483,36 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
           // calls betterSidebar.openTab(). Idempotent: the client's transition
           // guard means only the first call per session opens the Tab.
           markEgoToolCall(sessionId)
+          // #134: a precheck may answer the call without touching the browser
+          // at all. It sits above BOTH execution transports — the one-shot
+          // spawn and the resident executor proxy — so neither can be reached
+          // by a call the precheck already answered.
+          if (typeof opts.precheck === 'function') {
+            const prechecked = await opts.precheck(args)
+            if (prechecked !== undefined) {
+              recordTrajectory(cfg.trajectory, cfg.recordText, sessionId, {
+                tool: opts.name,
+                args,
+                value: prechecked,
+                durationMs: Date.now() - startedAt,
+                space: str(args.space, cfg.defaultSpace),
+              })
+              return prechecked
+            }
+          }
           const requestedSnapshotId = typeof args.snapshotId === 'string' ? args.snapshotId.trim() : ''
           if (requestedSnapshotId !== '' && SNAPSHOT_GUARDED_ACTIONS.has(opts.name)) {
             const guardKey = `${sessionId ?? '-'}:${str(args.space, cfg.defaultSpace)}:${str(args.scope, 'full_page')}`
-            const currentSnapshotId = snapshotCache.currentId(guardKey)
-            if (currentSnapshotId !== requestedSnapshotId) {
-              return failureValue(
-                opts.name,
-                `stale snapshot: expected ${requestedSnapshotId}, current ${currentSnapshotId ?? 'none'} — call ego_snapshot again`,
-              )
-            }
+            // #141: refs are backendNodeIds and survive newer snapshots while
+            // their DOM node lives. Accept an older snapshotId when the target
+            // ref is still in the current snapshot; otherwise fail closed (and
+            // name the element's new ref when it can be matched safely).
+            const verdict = snapshotCache.checkRefGeneration(
+              guardKey,
+              requestedSnapshotId,
+              targetRefsFromArgs(args),
+            )
+            if (!verdict.ok) return failureValue(opts.name, verdict.message)
           }
           // Stale-space recovery (browser restart wiped the space table) is
           // handled inside runWithStaleSpaceRetry; the cold-start retry is one
@@ -2188,7 +2538,9 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
           // shows code/actionSent/retry/hint so the model can recover instead of
           // blindly replaying a non-idempotent action.
           if (!result.ok) {
-            const failure = failureValue(opts.name, result.error ?? 'ego-browser call failed')
+            const rawError = result.error ?? 'ego-browser call failed'
+            const errorText = typeof opts.redactError === 'function' ? opts.redactError(rawError) : rawError
+            const failure = failureValue(opts.name, errorText)
             recordTrajectory(cfg.trajectory, cfg.recordText, sessionId, {
               tool: opts.name,
               args,
@@ -2245,7 +2597,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // entry + user-layer overrides) feeds `chromePath` + cast settings into cfg
   // via getters so every spawn reads the latest value without re-registration.
   const settingKeys = [
-    'chromePath', 'useMockKeychain', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
+    'chromePath', 'useMockKeychain', 'headless', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
     'cdpMaxWidth', 'cdpBackstopIntervalMs', 'ffmpegFps', 'ffmpegMaxWidth', 'ffmpegBitrateKbps',
     'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'egoCliArgs', 'chromeArgs',
     'castFpsCap', 'screencastQuality', 'screencastMaxWidth', 'backstopIntervalMs',
@@ -2323,6 +2675,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     // #93: read on every spawn via resolveEgoEnv, so a settings toggle applies to
     // the next browser cold start without a host restart.
     get useMockKeychain() { return resolveConfig(bridge.source() as RawConfig).useMockKeychain },
+    // Read on every spawn via resolveEgoEnv, like useMockKeychain: it only matters when the browser cold-starts.
+    get headless() { return resolveConfig(bridge.source() as RawConfig).headless },
     // Live getters: the viewport prelude is rebuilt for every call, so a GUI
     // edit takes effect on the next ego_* call without a restart.
     get viewportWidth() { return resolveConfig(bridge.source() as RawConfig).viewportWidth },
@@ -2358,7 +2712,10 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   })
   const tui = installTui(ctx, browserState)
   installBrowserPanel(ctx, cfg, browserState, tui, {
-    createTransport: () => ({ readBrowserState, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
+    // The TUI panel gates its tab refresh on `running`; use the same
+    // DevToolsActivePort fallback as the worker so it is not blank while
+    // Chrome runs without browser.json (#123).
+    createTransport: () => ({ readBrowserState: readBrowserStateWithFallback, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
     openAgentWindow: () => openAgentWindow(ctx, cfg),
   })
   cfg.onColdStartFailure = () => tui.toast('Agent Browser could not start after retrying. Run ego_doctor for details.', 'error')
@@ -2376,11 +2733,32 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
       throw error
     }
   }
+  // #119 `toolProfile=auto`: the long tail (29 tools) registers with a `when`
+  // predicate the host re-evaluates before every model step (DSH 0.2.x
+  // `tools.register(definition, { when })`), so the injected surface stays the
+  // 8-tool core until this mount has touched the browser. The flag flips once
+  // — first ego_* call (set in the reg wrapper below), or an agent browser
+  // already running at mount (best-effort async state read) — and never back:
+  // re-arming on every idle turn would thrash the prompt cache. State lives in
+  // this mount's closure, not a module global shared across sessions.
+  let autoToolsActivated = false
+  if (cfg.toolProfile === 'auto') {
+    void readBrowserStateWithFallback()
+      .then((state) => { if (state.running) autoToolsActivated = true })
+      .catch(() => { /* the state read is best-effort; the first call also activates */ })
+  }
   const reg = (tool: ToolHandle): void => {
-    // `toolProfile=lite` is a registration-time subset. Keep it in this one
-    // wrapper so every existing register* function and replay spec remains
-    // unchanged; switching back to full takes effect on the next plugin mount.
+    // `toolProfile` is a registration-time subset. Keep it in this one wrapper
+    // so every existing register* function and replay spec remains unchanged;
+    // switching profiles takes effect on the next plugin mount.
     if (cfg.toolProfile === 'lite' && !LITE_TOOL_NAMES.has(tool.name)) return
+    // auto: everything outside the 8-tool core is admitted per-step behind a
+    // `when` predicate (activated as above); the core descriptions carry the
+    // activation hint so the model knows the rest exists.
+    const autoLazy = cfg.toolProfile === 'auto' && !AUTO_CORE_TOOL_NAMES.has(tool.name)
+    if (cfg.toolProfile === 'auto' && !autoLazy) {
+      tool.description = `${tool.description}${AUTO_ACTIVATION_NOTE}`
+    }
     // One wrapper for every ego_* tool: record that this process/session has
     // used the browser (the native rules prompt turns on after this), then add
     // the observation wrapper for the standalone tools that skip the browser
@@ -2388,19 +2766,33 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     const execute = tool.execute
     tool.execute = (args, exec) => {
       noteEgoToolUse(callingSessionId(exec as ToolExec | undefined))
+      // First ego_* call activates the auto long tail; the next model step's
+      // tool resolution admits the extras. Idempotent, and a no-op for the
+      // full/lite profiles (the flag is never read there).
+      autoToolsActivated = true
       return execute(args, exec)
     }
     if (['ego_cli', 'ego_script', 'ego_help', 'ego_doctor'].includes(tool.name)) {
       const noted = tool.execute
       tool.execute = (args, exec) => observeEgoTool(cfg, tool.name, args as Record<string, unknown>, () => noted(args, exec))
     }
-    const dispose = ctx.tools.register(tool) as unknown as () => void
+    const dispose = ctx.tools.register(tool, autoLazy ? { when: () => autoToolsActivated } : undefined) as unknown as () => void
     // Cordis lifecycle: unregister the tool when the plugin unmounts.
     ctx.effect?.(() => dispose)
   }
   registerEgoStatus(ctx, cfg, reg)
   registerAuthFlush(ctx, cfg, reg)
   registerLoginImport(ctx, cfg, reg)
+  // DSH Web's own login entry: the host's advertised loopback URL plus the
+  // token-auth plugin's `webserver/entry-url` contribution (see ego_dsh_open).
+  let dshWebHost: unknown
+  ctx.inject?.(['webServer', 'webApp'], (dctx) => {
+    dshWebHost = dctx
+    return () => {
+      if (dshWebHost === dctx) dshWebHost = undefined
+    }
+  })
+  registerDshWebOpen(ctx, cfg, reg, () => dshWebHost)
   registerActionTools(ctx, cfg, reg)
   registerReplayTool(ctx, cfg, reg)
   registerHelpAndDoctor(ctx, cfg, reg)
@@ -2426,6 +2818,11 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // forever, zero errors). The official optional-service pattern is a nested
   // inject: the callback runs only once the service is available, and no-ops
   // on hosts without a web server (TUI / headless stay tools-only).
+  // Manual "release browser" (POST /api/ego/release): the idle reaper's stop,
+  // on demand. Concurrent requests share one `--stop` instead of racing two.
+  let releaseInFlight: Promise<StopAgentBrowserResult> | null = null
+  const releaseBrowser = (): Promise<StopAgentBrowserResult> =>
+    (releaseInFlight ??= stopAgentBrowser(ctx, cfg, { settleMs: 3_000 }).finally(() => { releaseInFlight = null }))
   ctx.inject?.(['webServer'], (wctx) => {
     try {
       // The watch panel's host control plane (status snapshot + watch lease)
@@ -2440,7 +2837,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
         () => openAgentWindow(ctx, cfg),
         (opts) => importLoginCookies(opts, { subprocess: ctx.subprocess }),
         () => residentDiagnostics(cfg) as unknown as Record<string, unknown>,
-        (url) => openPanelWindow(ctx, cfg, url),
+        (url, sessionId) => openPanelWindow(ctx, cfg, url, sessionId),
+        releaseBrowser,
       )
       if (surface !== undefined) {
         // The protocol package is an optional peer: a tools-only/headless
@@ -2490,7 +2888,6 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // (2-4s). Watching the panel does NOT count as activity (documented in the
   // setting hint). Runs on a 60s interval; cleanup clears the timer.
   ctx.effect?.(() => {
-    if (cfg.idleTimeoutMin <= 0) return
     let reapedFor = 0 // the activity timestamp we already reaped for
     const timer = setInterval(() => {
       void (async () => {
@@ -2498,59 +2895,22 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
           const last = getLastEgoActivity()
           if (!shouldReapBrowser(Date.now(), last, cfg.idleTimeoutMin)) return
           if (last <= reapedFor) return // already reaped for this idle stretch
-          // Only reap when the state file says a browser is up. A stale
-          // browser.json makes --stop a harmless no-op, so no pid liveness
-          // check is needed here.
-          const e = process.env
-          const isWin = process.platform === 'win32'
-          const home = e.HOME || e.USERPROFILE || (isWin ? e.LOCALAPPDATA || '' : homedir())
-          const stateDir =
-            e.EGO_LINUX_STATE_DIR ||
-            (isWin
-              ? (e.LOCALAPPDATA || `${home}\\AppData\\Local`) + '\\ego-lite-linux'
-              : `${e.XDG_STATE_HOME || `${home}/.local/state`}/ego-lite-linux`)
-          const { readFile } = await import('node:fs/promises')
-          let reapedPid: number | undefined
-          try {
-            const stateText = await readFile(`${stateDir}/browser.json`, 'utf8')
-            if (tui.hasToast()) {
-              try {
-                const pid = JSON.parse(stateText).pid
-                if (Number.isInteger(pid) && pid > 0) {
-                  process.kill(pid, 0)
-                  reapedPid = pid
-                }
-              } catch { /* Only announce a confirmed live browser being stopped. */ }
-            }
-          } catch {
-            return // no state file → no browser → nothing to reap
-          }
-          reapedFor = last
-          ctx.logger?.info?.(`ego-browser: idle reaper stopping the backing browser after ${cfg.idleTimeoutMin}min without ego_* activity`)
-          const handle = ctx.subprocess.spawn({
-            argv: [process.execPath, cfg.egoBin, '--stop'],
-            cwd: process.cwd(),
-            env: resolveEgoEnv(cfg),
-            stdio: {
-              stdin: { data: '' },
-              stdout: { maxBytes: 1024 },
-              stderr: { maxBytes: 1024 },
+          // stopAgentBrowser only spawns when the state file says a browser is
+          // up (a stale browser.json makes --stop a harmless no-op), and
+          // reports `stopped` only for a live browser it confirmed gone.
+          const result = await stopAgentBrowser(ctx, cfg, {
+            beforeStop: () => {
+              reapedFor = last
+              ctx.logger?.info?.(`ego-browser: idle reaper stopping the backing browser after ${cfg.idleTimeoutMin}min without ego_* activity`)
             },
-            graceMs: 8_000,
           })
-          void handle.done.then(outcome => {
-            if (outcome.exitCode !== 0 || reapedPid === undefined || !tui.hasToast()) return
-            try { process.kill(reapedPid, 0) } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-                tui.toast('Agent Browser stopped after the idle timeout.', 'success')
-              }
-            }
-          }).catch(() => null)
+          if (result.stopped && tui.hasToast()) tui.toast('Agent Browser stopped after the idle timeout.', 'success')
         } catch {
           // never let the reaper throw
         }
       })()
     }, 60_000)
+    timer.unref()
     return () => clearInterval(timer)
   }, 'ego-browser: idle reaper')
   // #56: stop the resident --serve process when the plugin unmounts. The
@@ -2679,7 +3039,7 @@ function registerAuthFlush(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
     defineTool({
       name: 'ego_auth_flush',
       description:
-        'Force all persistent login cookies in the agent browser to be written to the on-disk profile. Call this after login (or before ending a browsing task) so the login survives a later DSH/browser restart — Chrome only flushes cookies to disk on graceful close, this nudges it to persist them now.',
+        'Persist the agent browser login cookies. Chromium only commits its cookie jar to disk on a clean exit, so this reads the jar and then gracefully closes the agent browser (Browser.close); ok:true means the browser has actually exited. The next ego_* call cold-starts a fresh browser on the same profile (watch streams disconnect until then). total = cookies in the jar, flushed = persistent (non-session) cookies expected to survive the restart. No live browser → ok:false; the caller decides whether to continue.',
       parameters: {},
       output: {
         schema: {
@@ -2694,7 +3054,9 @@ function registerAuthFlush(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
         },
         render: renderText,
       },
-      timeoutMs: 10_000,
+      // Graceful Browser.close waits up to 5s in the worker; leave headroom
+      // for the state-file read and the HTTP round trip.
+      timeoutMs: 20_000,
       execute: async (args: Record<string, unknown>) =>
         withEgoLock(() => observeEgoTool(cfg, 'ego_auth_flush', args, async () => {
           try {
@@ -2731,7 +3093,7 @@ function registerAuthFlush(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: '{}',
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.timeout(12_000),
             })
             const jbody = await r.json() as { ok?: boolean; total?: number; flushed?: number; error?: string }
             return {
@@ -2931,6 +3293,63 @@ function registerLoginImport(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     } as unknown as DefineToolOpts),
   )
 }
+/**
+ * `ego_dsh_open` — open this host's own DSH Web UI in the agent browser and
+ * sign it in through the host's loopback launch-token entry.
+ *
+ * The login URL is collected at call time via `webserver/entry-url` (the same
+ * event the official Remote Connection panel reads), used as a one-off
+ * navigation target, and scrubbed from every returned/logged value.
+ */
+function registerDshWebOpen(
+  ctx: EgoContext,
+  cfg: EgoRuntimeConfig,
+  reg: (tool: ToolHandle) => void,
+  getHost: () => unknown,
+): void {
+  let pending: { url: string; token: string } | undefined
+  reg(
+    defineEgoTool(ctx, cfg, {
+      name: 'ego_dsh_open',
+      description:
+        "Open this DSH Host's own Web UI (the local DSH Web app) in the agent browser. When the browser is not signed in to DSH yet, the tool signs it in using the host's local login entry (loopback only) and lands on the DSH Web home page. Use this — not ego_navigate — when you need to inspect or operate DSH Web itself (settings, watch panel, etc). The login token is never returned; the browser keeps the normal DSH session cookie for later calls.",
+      parameters: { space: spaceParam },
+      precheck: () => {
+        pending = undefined
+        const host = getHost()
+        if (!host) {
+          return failureValue(
+            'ego_dsh_open',
+            'ego_dsh_open: expected the host webApp/webServer services — this host has no DSH Web UI',
+          )
+        }
+        const resolved = resolveDshWebLoginUrl(host)
+        if (!resolved.ok) return failureValue('ego_dsh_open', `ego_dsh_open: ${resolved.error}`)
+        pending = { url: resolved.url, token: resolved.token }
+        return undefined
+      },
+      buildScript: (args) =>
+        navigateScript({
+          url: pending ? pending.url : '',
+          reuse: 'origin',
+          wait: true,
+          timeout: 20_000,
+          space: str(args.space, cfg.defaultSpace),
+        }),
+      transformValue: (_args, value) => {
+        const redacted = pending ? redactDshToken(value, pending.token) : value
+        pending = undefined
+        return redacted
+      },
+      redactError: (message) => {
+        const redacted = pending ? redactDshToken(message, pending.token) : message
+        pending = undefined
+        return redacted
+      },
+    }),
+  )
+}
+
 /** The structured action tools that drive `ego-browser nodejs`. */
 function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: ToolHandle) => void): void {
   const t = (opts: EgoToolOptions): ToolHandle => {
@@ -2967,18 +3386,22 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'ego_space_open',
       get description() {
-        return cfg.isolateSpaces
-          ? 'Open (or reuse) an ego-lite task space in isolated sandbox mode.'
-          : "Open (or reuse) the ego-lite task space. In persistent profile mode (default), ALWAYS use or reuse the single 'default' space. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window. DO NOT create numbered spaces like #4, #5."
+        if (cfg.isolateSpaces) return 'Open (or reuse) an ego-lite task space in isolated sandbox mode.'
+        if (cfg.sessionScopedSpaces) {
+          return `Open (or reuse) an ego-lite task space. This session already has its own task space (${cfg.configuredDefaultSpace ?? DEFAULT_SPACE}-<sid8>), which all other ego_* tools use by default — call this tool only to switch to a different space, passing its real name as reported by ego_tabs list. Do NOT pass 'default': every conversation shares it. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window.`
+        }
+        return "Open (or reuse) the ego-lite task space. In persistent profile mode, ALWAYS use or reuse the single 'default' space. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window. DO NOT create numbered spaces like #4, #5."
       },
       parameters: {
         name: {
           type: 'string',
           required: true,
           get description() {
-            return cfg.isolateSpaces
-              ? 'Task-space name or numeric id.'
-              : "Task-space name. In persistent mode, ALWAYS specify 'default'. Reuse this single space for all browsing tasks."
+            if (cfg.isolateSpaces) return 'Task-space name or numeric id.'
+            if (cfg.sessionScopedSpaces) {
+              return `Task-space name. This session already has its own task space (${cfg.configuredDefaultSpace ?? DEFAULT_SPACE}-<sid8>), used by default by all other ego_* tools — call ego_space_open only to switch, passing the target space's real name (as reported by ego_tabs list). Do NOT pass 'default': every conversation shares it.`
+            }
+            return "Task-space name. In persistent mode, ALWAYS specify 'default'. Reuse this single space for all browsing tasks."
           },
         },
       },
@@ -3021,7 +3444,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'ego_snapshot',
       description:
-        'Read the current page as text: the full-page semantic tree annotated with [ref=N, loc=...] selectors that ego_click / ego_fill can target. Returns snapshotId; refs are only valid for that generation, and ref-based actions may pass it to fail closed with STALE_REF if a newer snapshot replaced them. This is the main observation tool for any browser task. Set diff=true to get only what changed since the previous snapshot in this task space (cheaper after the first observation); diff mode never returns actionable refs, so take a full snapshot before acting. Canvas/WebGL/custom-drawn content has no semantic nodes: use ego_screenshot for it. Elements inside a cross-origin iframe do appear with a ref — click/fill them by ref, because CSS selectors only search the main document.',
+        'Read the current page as text: the full-page semantic tree annotated with [ref=N, loc=...] selectors that ego_click / ego_fill can target. ref=N is the CDP backendNodeId: it stays valid while that DOM node lives in the same document, even across newer snapshots (navigation or a re-rendered node invalidates it). Returns snapshotId; ref-based actions may pass it. An older snapshotId is accepted while the target ref is still in the current snapshot; otherwise the action fails closed with STALE_REF (naming the new ref when it can be matched unambiguously). This is the main observation tool for any browser task. Set diff=true to get only what changed since the previous snapshot in this task space (cheaper after the first observation); diff mode never returns actionable refs, so take a full snapshot before acting. Canvas/WebGL/custom-drawn content has no semantic nodes: use ego_screenshot for it. Elements inside a cross-origin iframe do appear with a ref — click/fill them by ref, because CSS selectors only search the main document.',
       parameters: {
         space: spaceParam,
         scope: {
@@ -3064,16 +3487,21 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           `let tries = 0\n` +
           `while (!(s.content ?? '') && tries < 3) { await page.waitForTimeout(400); s = ${call}; tries++ }\n` +
           `const text = s.content ?? ''\n` +
+          // #141: ship the structured refs (backendNodeId + role/name + stable
+          // locator) with the text. The host remembers recent generations'
+          // refs so an older snapshotId can be accepted while its target ref
+          // still exists, and a replaced element can be mapped to its new ref.
+          `const refs = Array.isArray(s.refs) ? s.refs.map((r) => ({ backendNodeId: r && r.backendNodeId, role: r && r.role, name: r && r.name, locator: r && r.locator })) : undefined\n` +
           // Distinguish a genuinely empty page from a failed/empty capture:
           // signal ok:false when no content came back after all retries, so
           // callers never mistake a dead capture for a legitimate blank page.
           `console.log('${SENTINEL}' + JSON.stringify(text === ''\n` +
           `  ? { ok: false, text, tries, reason: 'snapshot returned no content after retries (page may be blank, still loading, or the browser dropped)' }\n` +
-          `  : { ok: true, text, tries }))\n`
+          `  : { ok: true, text, tries, refs }))\n`
         )
       },
       transformValue: (args, value, context) => {
-        const payload = value as { ok?: unknown; text?: unknown; tries?: unknown } | null
+        const payload = value as { ok?: unknown; text?: unknown; tries?: unknown; refs?: unknown } | null
         if (payload === null || payload.ok !== true || typeof payload.text !== 'string') return value
         const key = `${context.sessionId ?? '-'}:${String(
           args.space ?? cfg.defaultSpace,
@@ -3117,6 +3545,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
         const observed = snapshotCache.observe(key, payload.text, {
           diff: bool(args.diff, false),
           tries,
+          refs: payload.refs,
         })
         if (observed.text === undefined) return observed
         const slice = sliceSnapshotText(observed.text, { subtreeRef, maxChars })
@@ -3218,7 +3647,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
       name: 'ego_click',
       successHint: () => ACTION_SUCCESS_HINT,
       description:
-        'Click an element in the current page. Target with a CSS selector, an xpath=.../loc=.../ref=N value from the LATEST ego_snapshot, or viewport coordinates. On a timeout or missing target, re-snapshot and rebuild the locator; do not replay the same selector. For elements inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document). Set touch=true for touch-first H5/mobile pages that ignore mouse clicks; holdMs presses and holds at the same point (no movement, so it never drags). See ego_help discipline.',
+        'Click an element in the current page. Target with a CSS selector, an xpath=.../loc=.../ref=N from an ego_snapshot (refs are backendNodeIds: valid while the DOM node lives, even after a newer snapshot of the same page), or viewport coordinates. On a timeout or missing target, re-snapshot and rebuild the locator; do not replay the same selector. For elements inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document). Set touch=true for touch-first H5/mobile pages that ignore mouse clicks; holdMs presses and holds at the same point (no movement, so it never drags). See ego_help discipline.',
       parameters: {
         selector: {
           type: 'string',
@@ -3273,7 +3702,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
       name: 'ego_fill',
       successHint: () => ACTION_SUCCESS_HINT,
       description:
-        'Type text into an input field. Target with a CSS selector, xpath=..., loc=..., or ref=N from the LATEST ego_snapshot. On a timeout or missing target, re-snapshot instead of retrying the same selector. For inputs inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document).',
+        'Type text into an input field. Target with a CSS selector, xpath=..., loc=..., or ref=N from an ego_snapshot (refs are backendNodeIds: valid while the DOM node lives, even after a newer snapshot of the same page). On a timeout or missing target, re-snapshot instead of retrying the same selector. For inputs inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document).',
       parameters: {
         selector: {
           type: 'string',
@@ -3474,7 +3903,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'ego_tabs',
       description:
-        'List, switch, open, or close agent-browser tabs. Use it to keep tab hygiene: list the open pages, switch to one, open a new tab for a URL, or close scratch tabs. list also reports task spaces with their ownership (agent/user) and recent tab titles — never close or take over a user-owned space. Tab ids are stable target ids (also returned by ego_space_open / ego_navigate). After an action that may open a popup/new tab, run action="list" before deciding; never act on a targetId from memory.',
+        'List, switch, open, or close agent-browser tabs. Use it to keep tab hygiene: list the open pages, switch to one, open a new tab for a URL, or close scratch tabs. list also reports task spaces with their ownership (agent/user) and recent tab titles — never close or take over a user-owned space. Tab ids are stable target ids (also returned by ego_space_open / ego_navigate). After an action that may open a popup/new tab, run action="list" before deciding; never act on a targetId from memory. action="list" is read-only: it never creates a task space or tab, and when the agent browser is not running it answers { ok: true, running:false, tabs: [], spaces: [] } without starting a browser window (switch/open/close may still start the browser).',
       parameters: {
         action: {
           type: 'string',
@@ -3496,7 +3925,28 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           targetId: str(args.targetId, ''),
           url: str(args.url, ''),
           space: str(args.space, cfg.defaultSpace),
+          // #132: the official ego lite SDK scopes `browser.listTabs()` to a
+          // task space and throws `Task space not selected` without one, so an
+          // external runtime has to pin it. The bundled runtime keeps the
+          // side-effect-free list from #134.
+          pinSpace: isExternalRuntime(cfg),
         }),
+      // #134: list is read-only, so a stopped browser must not be booted just
+      // to answer it — answer inline instead of spawning the runtime CLI. The
+      // probe is the same browser.json + DevToolsActivePort read the panel
+      // uses; on a probe failure fall through to the normal path rather than
+      // invent a "not running".
+      precheck: async (args) => {
+        if (str(args.action, 'list') !== 'list') return undefined
+        let state: { running: boolean }
+        try {
+          state = await probeRuntimeReachable(ctx, cfg)
+        } catch {
+          return undefined
+        }
+        if (state.running) return undefined
+        return { ok: true, running: false, tabs: [], spaces: [] }
+      },
       // Tab switches must move the per-space cursor too, otherwise the next
       // page tool would re-pin the tab this call just left.
       afterExecute: (args, value) => {
@@ -4537,6 +4987,7 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
           } catch { /* ignore */ }
         }
         lines.push('headless override: ' + (e.EGO_LINUX_HEADLESS ? 'yes (' + e.EGO_LINUX_HEADLESS + ')' : 'no'))
+        lines.push('headless setting: ' + (cfg.headless ? 'on (an explicit EGO_LINUX_HEADLESS env var still wins; applies at the next browser cold start)' : 'off'))
         lines.push('npm/node: ' + process.version)
         return { ok: true, report: lines.join('\n') }
       },

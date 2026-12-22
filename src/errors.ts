@@ -25,6 +25,7 @@ export type EgoFailureCode =
   | 'BROWSER_DOWN'
   | 'NO_PAYLOAD'
   | 'INVALID_ARGS'
+  | 'SCRIPT_ERROR'
   | 'UNKNOWN'
 
 export type EgoRetry = 'reobserve' | 'retry' | 'never'
@@ -57,6 +58,7 @@ const ACTION_TOOLS = new Set([
 /** Codes that fail before anything reaches the page. */
 const PRE_ACTION_CODES = new Set<EgoFailureCode>([
   'INVALID_ARGS',
+  'SCRIPT_ERROR',
   'BROWSER_DOWN',
   'SPACE_STALE',
   'STALE_REF',
@@ -79,13 +81,15 @@ const HINTS: Record<EgoFailureCode, string> = {
   SPACE_STALE:
     '任务空间已失效：插件会重置到空间名重试；仍失败就用 ego_space_open 重新打开。',
   STALE_REF:
-    '快照代次已过期：先 ego_snapshot 取新快照，再用新的 ref/loc 操作；不要复用旧 ref。',
+    'ref 已失效（节点被重建/替换或文档已导航）：错误里给出新 ref 时直接改用新 ref；否则先 ego_snapshot 再操作，不要复用旧 ref。',
   BROWSER_DOWN:
-    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。',
+    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。外部运行时（如接官方 ego lite 的桥）先确认 CLI 路径正确且 ego lite 正在运行。',
   NO_PAYLOAD:
     '脚本没有产生结果：先用 ego_page_info 确认页面状态，再重试。',
   INVALID_ARGS:
     '参数不合法：按提示修正后重试，不要原样发送。',
+  SCRIPT_ERROR:
+    '脚本执行失败：核对表达式/选择器语法（SyntaxError / ReferenceError / TypeError）；同一表达式重试必然再错，先改正代码再调用。',
   UNKNOWN:
     '先观察再决定：用 ego_page_info / ego_snapshot 看当前状态，不要重复同一动作。',
 }
@@ -102,6 +106,7 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
   BROWSER_DOWN: 'retry',
   NO_PAYLOAD: 'retry',
   INVALID_ARGS: 'never',
+  SCRIPT_ERROR: 'never',
   UNKNOWN: 'reobserve',
 }
 
@@ -132,8 +137,24 @@ export function classifyEgoFailure(tool: string, error: string): EgoFailure {
     // because such a message often names a selector/x-y pair and would
     // otherwise be misread as a missing element.
     code = 'INVALID_ARGS'
+  } else if (/javascript evaluation failed|syntax\s?error|referenceerror|typeerror|rangeerror|unexpected (?:identifier|token)|is not defined|is not a function/i.test(message)) {
+    // Script errors from ego_js / ego_cdp: a syntax error or a throw inside the
+    // evaluated snippet. Kept ahead of the locator patterns so "… is not defined"
+    // is not read as a missing element, and listed in PRE_ACTION_CODES because
+    // nothing reached the page.
+    code = 'SCRIPT_ERROR'
   } else if (/captcha|human verification|turnstile|recaptcha|hcaptcha/i.test(message)) {
     code = 'CAPTCHA'
+  } else if (
+    // #132: an external runtime (a user bridge to the official ego lite CLI)
+    // fails at startup when the CLI is missing or the app is closed. Those
+    // messages say "not found" / "not running", so without this branch they are
+    // read as a missing element and the hint sends the model hunting for a
+    // selector that was never the problem.
+    /ego[ -]?lite|ego-browser\.exe/i.test(message) &&
+    /not found|not running|not set|not reachable|unreachable|no such file|ENOENT/i.test(message)
+  ) {
+    code = 'BROWSER_DOWN'
   } else if (/native dialog|javascript dialog|dialog (is|was) (open|blocking)|blocked by a dialog/i.test(message)) {
     code = 'DIALOG_BLOCKING'
   } else if (/timed? ?out|timeout|deadline exceeded/i.test(message)) {
