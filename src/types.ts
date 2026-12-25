@@ -58,8 +58,16 @@ export interface ToolExec {
 export type ToolExecute = (args: Record<string, unknown>, exec: ToolExec) => Promise<unknown> | unknown
 
 export interface ToolRegistrar {
-  /** DSH 0.2.x: `options.when` is an optional step-time activation predicate. */
-  register(tool: unknown, options?: { when?: (context: unknown) => boolean | Promise<boolean> }): unknown
+  /**
+   * Register a tool in the calling scope and return its disposer.
+   *
+   * DSH 0.2.x accepted an optional `when` step-time activation predicate.
+   * DSH 0.3.x and 0.4.0-alpha.1 declare `register(tool: ToolDefinition): () => void`
+   * (one parameter) and silently ignore a second argument (#144), so callers
+   * must not rely on it. `toolProfile=auto` registers its long tail in the
+   * calling agent's scope on first use instead (#144/#148).
+   */
+  register(tool: unknown): unknown
 }
 
 export interface LoggerLike {

@@ -7,10 +7,17 @@
  * `@deepseek-ai/dsh-*` peer, which makes the support window an accident of
  * dependency bookkeeping rather than a statement.
  *
- * This fork tracks the DSH 0.3 API line and its local peers.
+ * The range stays open-ended on purpose. The plugin feature-detects every host
+ * capability it uses (`systemPrompt.section`, `agents.turnBoundaryOf`, optional
+ * slot declarations), so an upper bound would not prevent a crash — it would
+ * only hard-block every future host version until the next plugin release.
+ *
  * `tests/manifest-consistency.test.ts` pins the version pair; this file pins the
  * compatibility range and the legacy block that older hosts still read.
  *
+ * The comparator is hand-rolled: the plugin ships no semver dependency, and a
+ * test is the wrong place to start depending on one through a hoisted
+ * transitive copy.
  */
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
@@ -26,9 +33,17 @@ const pkg = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 ) as Manifest
 
-const MINIMUM_HOST = '0.3.0-alpha.1'
-const VERIFIED_HOSTS = ['0.3.0-alpha.1', '0.3.0-rc.4']
-const HOST_RANGE = /^>=(\S+) <(\S+)$/
+/** The oldest host the plugin still claims to support. */
+const MINIMUM_HOST = '0.1.2-rc.1'
+/** Hosts the current release was actually exercised against. */
+const VERIFIED_HOSTS = ['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-alpha.1', '0.3.0-rc.4', '0.4.0-alpha.1']
+
+/**
+ * The only shape `engines.dsh` is expected to have: one inclusive lower bound.
+ * Pinning the shape here means a future edit to something this helper cannot
+ * evaluate fails loudly instead of silently passing.
+ */
+const LOWER_BOUND = /^>=\s*(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/
 
 interface ParsedVersion {
   numbers: [number, number, number]
@@ -68,12 +83,12 @@ function compareVersions(left: ParsedVersion, right: ParsedVersion): number {
   return 0
 }
 
+/** Whether `version` sits at or above the range's inclusive lower bound. */
 function admits(version: string, range: string): boolean {
-  const bound = HOST_RANGE.exec(range.trim())
-  if (!bound) throw new Error(`unexpected engines.dsh: ${range}`)
-  const target = parseVersion(version)
-  return compareVersions(target, parseVersion(bound[1])) >= 0
-    && compareVersions(target, parseVersion(bound[2])) < 0
+  const bound = LOWER_BOUND.exec(range.trim())
+  if (bound === null) throw new Error(`engines.dsh is not a lower-bound range: ${range}`)
+  const minimum = parseVersion(`${bound[1]}.${bound[2]}.${bound[3]}${bound[4] ? `-${bound[4]}` : ''}`)
+  return compareVersions(parseVersion(version), minimum) >= 0
 }
 
 const enginesDsh = (): string => {
@@ -98,13 +113,15 @@ describe('package.json engines.dsh', () => {
     expect(admits(MINIMUM_HOST, enginesDsh())).toBe(true)
   })
 
-  it('keeps the fork on the same range as its DSH peers', () => {
-    expect(enginesDsh()).toBe(`>=${MINIMUM_HOST} <0.4.0`)
-    expect(admits('0.2.3', enginesDsh())).toBe(false)
-    expect(admits('0.4.0', enginesDsh())).toBe(false)
-    for (const [name, range] of Object.entries(pkg.peerDependencies ?? {})) {
-      if (name.startsWith('@deepseek-ai/dsh-')) expect(range, name).toBe(enginesDsh())
-    }
+  it('does not lock out the next minor host', () => {
+    // An upper bound turns every future host into an install-time
+    // incompatibility that needs an exact-version exemption. The plugin probes
+    // capabilities instead, so the range must stay open.
+    expect(engineDshHasNoUpperBound()).toBe(true)
+    expect(
+      admits('0.4.0-alpha.1', enginesDsh()),
+      'engines.dsh must not exclude a future 0.4 host',
+    ).toBe(true)
   })
 
   it('agrees with the legacy dsh.engines block older hosts read', () => {
@@ -114,6 +131,10 @@ describe('package.json engines.dsh', () => {
   })
 
   it('is a range this test can evaluate', () => {
-    expect(HOST_RANGE.test(enginesDsh().trim())).toBe(true)
+    expect(LOWER_BOUND.test(enginesDsh().trim())).toBe(true)
   })
 })
+
+function engineDshHasNoUpperBound(): boolean {
+  return !/[<>]=?\s*\d/.test(enginesDsh().replace(/^>=/, ''))
+}
