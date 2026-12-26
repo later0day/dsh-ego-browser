@@ -92,11 +92,11 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.2.2-alpha.3",
-    "@deepseek-ai/dsh-scope": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-settings": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-typert-protocol": "0.4.0-alpha.1",
+    "@deepseek-ai/cordis": "link:../../deepseek-harness/vendor/cordis",
+    "@deepseek-ai/dsh-scope": "link:../../deepseek-harness/packages/core/scope",
+    "@deepseek-ai/dsh-settings": "link:../../deepseek-harness/packages/settings/settings",
+    "@deepseek-ai/dsh-tools": "link:../../deepseek-harness/packages/core/tools",
+    "@deepseek-ai/dsh-typert-protocol": "link:../../deepseek-harness/packages/typert/protocol",
     "@types/node": "^22.20.1",
     "@types/react": "~18.3.31",
     "@types/ws": "^8.5.10",
@@ -104,7 +104,11 @@
     "tsdown": "^0.23.7",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "@deepseek-ai/dsh-client-locale": "link:../../deepseek-harness/packages/client/locale",
+    "@deepseek-ai/dsh-client-store": "link:../../deepseek-harness/packages/client/store",
+    "@deepseek-ai/dsh-client-ui-slots": "link:../../deepseek-harness/packages/client/ui-slots",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "link:../../deepseek-harness/packages/client/ui-plugin-manager"
   },
   "engines": {
     "node": ">=22",
