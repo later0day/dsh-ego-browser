@@ -46,6 +46,38 @@
 | `runtime/ego-linux/src/chrome.mjs` | `LAUNCH_FLAGS` 的 `--force-device-scale-factor=1` 仅在非 darwin 平台加入；`__test` 暴露 `LAUNCH_FLAGS` 供回归测试读取 | macOS Retina 上强制 DPR=1 会让整个 Chrome UI 以半分辨率渲染、发糊，像另一个低清软件；macOS 的窗口几何本就按 point 计，去掉后 CSS 视口仍为 1280px，只是恢复系统原生 backing scale，Windows/Linux 的 HiDPI 行为不变。回归测试见 `tests/chrome-launch-flags.test.ts` |
 | （其余 runtime 文件）| 与 vendoring 时一致 | 无后续本地改动 |
 
+## 2026-12-30 — verified fill for controlled inputs
+
+`runtime/ego-browser/dist/out/index.js` is a vendored upstream harness build
+(origin: CitroLabs/ego-lite `package/ego-browser`, imported at `a77dee4`). This
+repository does not contain its upstream TypeScript sources or build recipe;
+`tsdown.config.ts` builds only Host/client/worker artifacts, not this harness.
+The maintained local source is now `runtime/ego-browser/fill.mjs` (with sibling
+`fill.d.mts`); the harness only imports it and delegates after handle resolution.
+This follows the existing `screenshot-clip.mjs` local-module pattern. Do not
+regenerate the whole vendor bundle to update this fix.
+
+The helper uses the target element realm native input/textarea prototype value
+setter, bypassing framework instance value tracking, then emits input/change.
+Readonly/disabled/non-text controls fail rather than claiming success. Rich-text
+contenteditable retains CDP insertion with its own rendered/text readback; CRLF
+is normalized only for that path, never trimmed. All browser-side function
+responses check exceptionDetails/error subtype. Two readback samples (16ms apart)
+check connectedness and value after event handlers; errors contain no input values
+or page exception/transport error text. Values sanitized by native controls (e.g.
+invalid number/date values, or newlines in single-line inputs) fail the exact-value
+postcondition rather than silently succeeding; fill is a text-value operation, not
+a general select/checkbox/rich-editor API. This is a bounded postcondition, not a promise against
+application updates scheduled later. A replacing/detaching framework node fails
+closed; it is not silently retargeted.
+
+Offline regression: `tests/runtime-fill.test.ts`, real React controlled fixtures
+plus jsdom/CDP interception and existing runtime ref tests. These do not establish
+real Chrome, IME, trusted-event-only apps, cross-origin frame transport or arbitrary
+rich-text editor compatibility. Browser validation must use an authorized isolated
+fixture, never a user credential form. Package builds ship `runtime/` unchanged;
+future candidate packaging must recompute its normal sealed runtime manifest/hash.
+
 ## 说明
 - `chrome.mjs` 里的代理支持（`EGO_LINUX_PROXY`）在首次 vendoring 时已包含（本 Linux 移植特性），
   非后续本地改动；如需调整走它。

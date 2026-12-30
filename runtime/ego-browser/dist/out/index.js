@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { stdout, stderr, stdin } from 'node:process';
 import { captureScreenshotClip } from '../../screenshot-clip.mjs';
+import { fillHandle } from '../../fill.mjs';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SRC_DIR, "..");
@@ -3852,32 +3853,7 @@ async function fill(selector, value, options = {}) {
     if (timeout > 0 && !(await waitForSelector(selector, { timeout }))) {
         throw new Error(`fill: element not found: ${JSON.stringify(selector)}`);
     }
-    await withHandle(selector, async ({ objectId, sessionId }) => {
-        const focusSource = clearFirst
-            ? "function(){this.focus(); if(this.isContentEditable){const range=document.createRange();range.selectNodeContents(this);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);}else if(typeof this.select==='function') this.select();}"
-            : "function(){this.focus();}";
-        await cdp("Runtime.callFunctionOn", {
-            functionDeclaration: focusSource,
-            objectId,
-            returnByValue: true,
-            awaitPromise: false,
-        }, sessionId);
-        if (clearFirst) {
-            await cdp("Runtime.callFunctionOn", {
-                functionDeclaration: "function(){if(this.isContentEditable){this.textContent='';}else if('value' in this){this.value='';}else{throw new Error('fill target is not editable');} this.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'}));}",
-                objectId,
-                returnByValue: true,
-                awaitPromise: false,
-            }, sessionId);
-        }
-        await cdp("Input.insertText", { text: value }, sessionId);
-        await cdp("Runtime.callFunctionOn", {
-            functionDeclaration: "function(){this.dispatchEvent(new Event('input',{bubbles:true})); this.dispatchEvent(new Event('change',{bubbles:true}));}",
-            objectId,
-            returnByValue: true,
-            awaitPromise: false,
-        }, sessionId);
-    });
+    await withHandle(selector, handle => fillHandle(cdp, handle, value, clearFirst));
 }
 /**
  * Press a sequence of characters, optionally focusing a target first.
